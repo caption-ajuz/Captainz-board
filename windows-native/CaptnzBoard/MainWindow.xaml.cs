@@ -155,11 +155,30 @@ public partial class MainWindow : Window
 
     #region WebView2 Transparent HUD & SetWindowRgn Pass-Through
 
+    private const string AppAssetsHost = "https://appassets.example";
+    private static readonly Lazy<Dictionary<string, string>> EmbeddedWwwRootMap = new(BuildEmbeddedWwwRootMap);
+
+    private static Dictionary<string, string> BuildEmbeddedWwwRootMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var assembly = typeof(MainWindow).Assembly;
+        foreach (string resName in assembly.GetManifestResourceNames())
+        {
+            string normalized = resName.Replace('\\', '/');
+            const string prefix = "wwwroot/";
+            if (normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string relPath = normalized[prefix.Length..].TrimStart('/');
+                map[relPath] = resName;
+            }
+        }
+        return map;
+    }
+
     private async Task InitializeHudWebViewAsync()
     {
         try
         {
-            string wwwrootDir = ResolveWwwRootDirectory();
             string userDataDir = System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CaptnzBoard", "WebView2");
@@ -172,9 +191,10 @@ public partial class MainWindow : Window
             cw.Settings.AreDefaultContextMenusEnabled = false;
             cw.Settings.IsZoomControlEnabled = false;
             cw.Settings.AreDevToolsEnabled = false;
-            cw.SetVirtualHostNameToFolderMapping("captnz.local", wwwrootDir, CoreWebView2HostResourceAccessKind.Allow);
+            cw.AddWebResourceRequestedFilter($"{AppAssetsHost}/*", CoreWebView2WebResourceContext.All);
+            cw.WebResourceRequested += HudWebView_WebResourceRequested;
             cw.WebMessageReceived += HudWebView_WebMessageReceived;
-            cw.Navigate("https://captnz.local/index.html");
+            cw.Navigate($"{AppAssetsHost}/index.html");
         }
         catch (Exception ex)
         {
@@ -182,6 +202,55 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
+    private void HudWebView_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri)) return;
+        if (!string.Equals(uri.Host, "appassets.example", StringComparison.OrdinalIgnoreCase)) return;
+
+        string relPath = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+        if (string.IsNullOrEmpty(relPath)) relPath = "index.html";
+
+        Stream? stream = null;
+        if (EmbeddedWwwRootMap.Value.TryGetValue(relPath, out string? resName))
+        {
+            stream = typeof(MainWindow).Assembly.GetManifestResourceStream(resName);
+        }
+
+        if (stream == null)
+        {
+            string diskPath = System.IO.Path.Combine(ResolveWwwRootDirectory(), relPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+            if (File.Exists(diskPath))
+                stream = File.OpenRead(diskPath);
+        }
+
+        if (stream == null)
+        {
+            e.Response = HudWebView.CoreWebView2.Environment.CreateWebResourceResponse(
+                Stream.Null, 404, "Not Found", "Content-Type: text/plain");
+            return;
+        }
+
+        string contentType = GetContentType(relPath);
+        e.Response = HudWebView.CoreWebView2.Environment.CreateWebResourceResponse(
+            stream, 200, "OK", $"Content-Type: {contentType}");
+    }
+
+    private static string GetContentType(string path) =>
+        System.IO.Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".html" or ".htm" => "text/html; charset=utf-8",
+            ".js" or ".mjs" => "application/javascript; charset=utf-8",
+            ".css" => "text/css; charset=utf-8",
+            ".png" => "image/png",
+            ".svg" => "image/svg+xml",
+            ".webmanifest" => "application/manifest+json; charset=utf-8",
+            ".json" => "application/json; charset=utf-8",
+            ".wasm" => "application/wasm",
+            ".gz" => "application/gzip",
+            ".ico" => "image/x-icon",
+            _ => "application/octet-stream"
+        };
 
     private static string ResolveWwwRootDirectory()
     {
