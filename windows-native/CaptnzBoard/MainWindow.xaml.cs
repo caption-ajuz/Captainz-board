@@ -228,13 +228,24 @@ public partial class MainWindow : Window
         if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri)) return;
         if (!string.Equals(uri.Host, "appassets.example", StringComparison.OrdinalIgnoreCase)) return;
 
-        string relPath = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+        string relPath = Uri.UnescapeDataString(uri.AbsolutePath).Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(relPath)) relPath = "index.html";
 
         Stream? stream = null;
         if (EmbeddedWwwRootMap.Value.TryGetValue(relPath, out string? resName))
         {
             stream = typeof(MainWindow).Assembly.GetManifestResourceStream(resName);
+        }
+        else
+        {
+            string targetRes = $"wwwroot/{relPath}";
+            string? fallbackName = typeof(MainWindow).Assembly
+                .GetManifestResourceNames()
+                .FirstOrDefault(n => string.Equals(n.Replace('\\', '/'), targetRes, StringComparison.OrdinalIgnoreCase));
+            if (fallbackName != null)
+            {
+                stream = typeof(MainWindow).Assembly.GetManifestResourceStream(fallbackName);
+            }
         }
 
         if (stream == null)
@@ -370,7 +381,10 @@ public partial class MainWindow : Window
             lassoBounds = GetSelectionScreenBounds(),
             snipVisible = _pendingSnipPngBytes is { Length: > 0 },
             snipBounds = GetScreenRectDto(SurfaceRectToScreenRect(_pendingSnipSurfaceRect)),
-            smartChipVisible = _smartInkMode && CurrentPage.Strokes.Count > 0,
+            smartChipVisible = _smartInkMode && _recentSmartInkStrokes.Count > 0,
+            smartChipBounds = _smartInkMode && _recentSmartInkStrokes.Count > 0
+                ? GetScreenRectDto(SurfaceRectToScreenRect(GetCombinedStrokeBounds(_recentSmartInkStrokes)))
+                : null,
             recoveryVisible = _recoveryPromptPending,
             touchLocked = _touchLocked,
             geometryState = new
