@@ -6,7 +6,7 @@
  */
 
 import './styles/main.css';
-import { isNativeWpf, postToNative, initHudRectTracker } from './nativeBridge.js';
+import { isNativeWpf, postToNative, notifyNativeLanguage, initHudRectTracker } from './nativeBridge.js';
 import { applyLanguage, getLanguage, t } from './i18n/translations.js';
 import { getOptimalDpr, InkEngine } from './engine/inkEngine.js';
 import { GestureManager } from './engine/gestureManager.js';
@@ -31,7 +31,6 @@ import {
   recordRecentFile,
   removeRecentFile,
 } from './document/recentFiles.js';
-import { buildCoordinateAxesSvg } from './kits/chemistryStencils.js';
 import { buildChemistryFormulaSvg } from './kits/chemistryKit.js';
 import { GeometryKitManager } from './kits/geometryTools.js';
 import { createElementBadgeSvg } from './data/periodicTable.js';
@@ -101,7 +100,8 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.4';
+let recoveryPromptHandled = false;
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip
 const smartInkChipEl = document.getElementById('smart-ink-chip');
@@ -164,7 +164,7 @@ function queueSmartInkChipForStroke(stroke) {
 btnSmartDismiss?.addEventListener('click', () => hideSmartInkChip());
 
 btnSmartConvert?.addEventListener('click', async () => {
-  if (!pendingSmartInk) return;
+  if (isNativeWpf || !pendingSmartInk) return;
   const target = pendingSmartInk;
   const bounds = {
     x: Math.max(0, target.bounds.minX - 8),
@@ -605,24 +605,18 @@ orb = new FloatingOrb({
     showToast(t(locked ? 'toastTouchLocked' : 'toastTouchUnlocked'), 1500);
   },
   onGeometryToggle: (toolName) => {
-    if (isNativeWpf) postToNative('toggle-geometry', { tool: toolName });
-    else geometryKit.toggle(toolName);
+    if (isNativeWpf) {
+      postToNative('toggle-geometry', { tool: toolName });
+      return undefined;
+    }
+    return geometryKit.toggle(toolName);
   },
   onPlaceAxes: () => {
     if (isNativeWpf) {
-      postToNative('place-axes');
-      return;
+      postToNative('toggle-geometry', { tool: 'axes' });
+      return undefined;
     }
-    const strokeColor = inkEngine.isDarkBackground ? '#f8fafc' : '#111827';
-    placeStampCentered({
-      id: `axes_${Date.now()}`,
-      kind: 'svg',
-      label: 'Coordinate Axes',
-      svgMarkup: buildCoordinateAxesSvg(strokeColor),
-      w: 320,
-      h: 320,
-      rot: 0,
-    });
+    return geometryKit.toggle('axes');
   },
   onPlaceChemStencil: (stencil) => {
     if (isNativeWpf) {
@@ -791,6 +785,23 @@ drawer = new SlideDrawer({
     pageManager.deletePage(idx);
     drawer.renderThumbnails(pageManager.pages, pageManager.currentIndex);
     recoveryStore.scheduleSave(pageManager);
+  },
+  onDuplicatePage: (idx) => {
+    if (isNativeWpf) { postToNative('duplicate-page', { index: idx }); return; }
+    pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
+    pageManager.duplicatePage(idx);
+    drawer.renderThumbnails(pageManager.pages, pageManager.currentIndex);
+    recoveryStore.scheduleSave(pageManager);
+  },
+  onLanguageChange: (lang) => {
+    orb?.refreshDynamicLabels?.();
+    if (drawer?.isOpen) {
+      if (isNativeWpf) postToNative('request-sync');
+      else drawer.renderThumbnails(pageManager.pages, pageManager.currentIndex);
+    }
+    if (isNativeWpf) {
+      notifyNativeLanguage(lang);
+    }
   },
   onBackgroundChange: async (bg) => {
     if (isNativeWpf) {
@@ -1099,26 +1110,32 @@ async function initWindowsFileAssociationBridge() {
   return false;
 }
 
-// Startup: check Windows file-open arg first; otherwise check crash recovery banner
+// Startup: check Windows file-open arg first; otherwise check crash recovery banner once
 (async () => {
+  if (isNativeWpf) return;
+
   const openedExternal = await initWindowsFileAssociationBridge();
   if (openedExternal) return;
 
   const hasBackup = await recoveryStore.hasRecoverableSession();
-  if (!hasBackup) return;
+  if (!hasBackup || recoveryPromptHandled) return;
   const banner = document.getElementById('recovery-banner');
   banner.classList.remove('hidden');
 
-  document.getElementById('btn-recovery-restore').addEventListener('click', async () => {
+  document.getElementById('btn-recovery-restore')?.addEventListener('click', async () => {
+    recoveryPromptHandled = true;
+    localStorage.removeItem('captnz_recovery_pending');
     banner.classList.add('hidden');
     await recoveryStore.restoreInto(pageManager);
     showToast(t('toastRestored'));
-  });
+  }, { once: true });
 
-  document.getElementById('btn-recovery-dismiss').addEventListener('click', async () => {
+  document.getElementById('btn-recovery-dismiss')?.addEventListener('click', async () => {
+    recoveryPromptHandled = true;
+    localStorage.removeItem('captnz_recovery_pending');
     banner.classList.add('hidden');
     await recoveryStore.clear();
-  });
+  }, { once: true });
 })();
 
 // Silent startup auto-update check in Tauri desktop builds
@@ -1347,23 +1364,71 @@ if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'functi
 
 // ==================== Native WPF WebView2 HUD Event Bridge ====================
 if (isNativeWpf) {
-  document.getElementById('select-language')?.addEventListener('change', (e) => {
-    postToNative('set-language', { lang: e.target.value });
+  const lassoEl = document.getElementById('lasso-actions');
+  const lassoColorPopover = document.getElementById('lasso-color-popover');
+  const snipEl = document.getElementById('snip-actions');
+
+  const positionFloatingBarNearRect = (el, bounds) => {
+    if (!el || !bounds || typeof bounds.x !== 'number') return;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const halfW = Math.min((el.offsetWidth || 340) / 2, vw * 0.45);
+    const cx = Math.max(halfW + 16, Math.min(vw - halfW - 16, bounds.x + bounds.w / 2));
+    const barH = el.offsetHeight || 48;
+    const preferAbove = bounds.y - barH - 14 >= 14;
+    const top = preferAbove
+      ? bounds.y - barH - 14
+      : Math.min(vh - barH - 16, bounds.y + bounds.h + 14);
+    el.style.left = `${Math.round(cx)}px`;
+    el.style.top = `${Math.round(Math.max(14, top))}px`;
+  };
+
+  document.getElementById('btn-lasso-move')?.addEventListener('click', () => postToNative('lasso-move-resize'));
+  document.getElementById('btn-lasso-duplicate')?.addEventListener('click', () => postToNative('lasso-duplicate'));
+  document.getElementById('btn-lasso-color-toggle')?.addEventListener('click', () => {
+    lassoColorPopover?.classList.toggle('hidden');
+  });
+  document.querySelectorAll('.lasso-color-dot').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      const color = dot.dataset.lassoColor;
+      if (color) postToNative('lasso-color', { color });
+      lassoColorPopover?.classList.add('hidden');
+    });
+  });
+  document.getElementById('btn-lasso-delete')?.addEventListener('click', () => {
+    lassoColorPopover?.classList.add('hidden');
+    postToNative('lasso-delete');
+  });
+  document.getElementById('btn-lasso-to-text')?.addEventListener('click', () => {
+    lassoColorPopover?.classList.add('hidden');
+    postToNative('lasso-to-text');
+  });
+  document.getElementById('btn-lasso-new-page')?.addEventListener('click', () => {
+    lassoColorPopover?.classList.add('hidden');
+    postToNative('lasso-new-page');
+  });
+  document.getElementById('btn-lasso-cancel')?.addEventListener('click', () => {
+    lassoColorPopover?.classList.add('hidden');
+    postToNative('lasso-cancel');
   });
 
-  document.getElementById('btn-lasso-move')?.addEventListener('click', () => postToNative('lasso-paste'));
-  document.getElementById('btn-lasso-to-text')?.addEventListener('click', () => postToNative('lasso-to-text'));
-  document.getElementById('btn-lasso-new-page')?.addEventListener('click', () => postToNative('lasso-new-page'));
-  document.getElementById('btn-lasso-cancel')?.addEventListener('click', () => postToNative('lasso-cancel'));
+  document.getElementById('btn-snip-insert')?.addEventListener('click', () => postToNative('snip-insert'));
+  document.getElementById('btn-snip-copy')?.addEventListener('click', () => postToNative('snip-copy'));
+  document.getElementById('btn-snip-save')?.addEventListener('click', () => postToNative('snip-save'));
+  document.getElementById('btn-snip-cancel')?.addEventListener('click', () => postToNative('snip-cancel'));
 
   document.getElementById('btn-smart-convert')?.addEventListener('click', () => postToNative('smart-convert'));
   document.getElementById('btn-smart-dismiss')?.addEventListener('click', () => postToNative('smart-dismiss'));
 
   document.getElementById('btn-recovery-restore')?.addEventListener('click', () => {
+    recoveryPromptHandled = true;
+    localStorage.removeItem('captnz_recovery_pending');
     document.getElementById('recovery-banner')?.classList.add('hidden');
     postToNative('recovery-restore');
   });
   document.getElementById('btn-recovery-dismiss')?.addEventListener('click', () => {
+    recoveryPromptHandled = true;
+    localStorage.removeItem('captnz_recovery_pending');
     document.getElementById('recovery-banner')?.classList.add('hidden');
     postToNative('recovery-dismiss');
   });
@@ -1389,13 +1454,33 @@ if (isNativeWpf) {
         orb?.setTool(msg.tool);
       }
       if (typeof msg.lassoVisible === 'boolean') {
-        document.getElementById('lasso-actions')?.classList.toggle('hidden', !msg.lassoVisible);
+        lassoEl?.classList.toggle('hidden', !msg.lassoVisible);
+        if (!msg.lassoVisible) {
+          lassoColorPopover?.classList.add('hidden');
+        } else if (msg.lassoBounds) {
+          requestAnimationFrame(() => positionFloatingBarNearRect(lassoEl, msg.lassoBounds));
+        }
+      }
+      if (typeof msg.snipVisible === 'boolean') {
+        snipEl?.classList.toggle('hidden', !msg.snipVisible);
+        if (msg.snipVisible && msg.snipBounds) {
+          requestAnimationFrame(() => positionFloatingBarNearRect(snipEl, msg.snipBounds));
+        }
       }
       if (typeof msg.smartChipVisible === 'boolean') {
-        document.getElementById('smart-ink-chip')?.classList.toggle('hidden', !msg.smartChipVisible);
+        smartInkChipEl?.classList.toggle('hidden', !msg.smartChipVisible);
+        if (msg.smartChipVisible && msg.smartChipBounds) {
+          requestAnimationFrame(() => positionFloatingBarNearRect(smartInkChipEl, msg.smartChipBounds));
+        }
       }
       if (typeof msg.recoveryVisible === 'boolean') {
-        document.getElementById('recovery-banner')?.classList.toggle('hidden', !msg.recoveryVisible);
+        const showRecovery = msg.recoveryVisible && !recoveryPromptHandled;
+        document.getElementById('recovery-banner')?.classList.toggle('hidden', !showRecovery);
+      }
+      if (msg.geometryState && typeof msg.geometryState === 'object') {
+        for (const [toolName, active] of Object.entries(msg.geometryState)) {
+          orb?.setGeometryToolState(toolName, Boolean(active));
+        }
       }
       if (msg.smartInkLast) {
         orb?.setSmartInkLast(msg.smartInkLast);
@@ -1430,21 +1515,7 @@ if (isNativeWpf) {
         }
       }
       if (Array.isArray(msg.pages)) {
-        const thumbList = document.getElementById('thumbnail-list');
-        if (thumbList) {
-          thumbList.innerHTML = '';
-          msg.pages.forEach((p, idx) => {
-            const card = document.createElement('button');
-            card.type = 'button';
-            card.className = `thumb-item${idx === msg.currentPageIndex ? ' active' : ''}`;
-            card.innerHTML = `<span class="thumb-num">${idx + 1}</span><span class="thumb-meta">${p.label || `Page ${idx + 1}`}</span>`;
-            card.onclick = () => {
-              drawer?.close();
-              postToNative('go-to-page', { index: idx });
-            };
-            thumbList.appendChild(card);
-          });
-        }
+        drawer?.renderNativePages(msg.pages, msg.currentPageIndex ?? 0);
       }
     } else if (msg.type === 'show-toast') {
       showToast(msg.text || '', msg.duration || 2200);
@@ -1452,6 +1523,23 @@ if (isNativeWpf) {
       orb?.close();
     } else if (msg.type === 'geometry-state') {
       orb?.setGeometryToolState(msg.tool, Boolean(msg.active));
+    } else if (msg.type === 'run-tesseract-ocr') {
+      (async () => {
+        try {
+          const { text, langCode } = await offlineOcr.recognizeImageDataUrl(msg.imageDataUrl, msg.lang || getLanguage());
+          postToNative('tesseract-ocr-result', {
+            requestId: msg.requestId,
+            text: text || '',
+            langCode: langCode || 'eng',
+          });
+        } catch (err) {
+          postToNative('tesseract-ocr-result', {
+            requestId: msg.requestId,
+            text: '',
+            error: err?.message || 'OCR failed',
+          });
+        }
+      })();
     } else if (msg.type === 'update-available') {
       const banner = document.getElementById('apk-update-banner');
       const textEl = document.getElementById('apk-update-text');
@@ -1472,6 +1560,9 @@ if (isNativeWpf) {
     }
   });
 
-  // Tell C# the HUD is ready for initial sync
-  setTimeout(() => postToNative('hud-ready'), 80);
+  // Tell C# the HUD is ready for initial sync and sync saved language
+  setTimeout(() => {
+    postToNative('hud-ready');
+    notifyNativeLanguage(getLanguage());
+  }, 80);
 }

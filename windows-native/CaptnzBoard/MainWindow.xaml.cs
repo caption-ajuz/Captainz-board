@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -60,6 +61,8 @@ public partial class MainWindow : Window
     private bool _palmEraserMode = true;
 
     private readonly SmartInkService _smartInkService = new();
+    private readonly List<Stroke> _recentSmartInkStrokes = [];
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<string?>> _pendingOcrRequests = new();
     private GitHubUpdateInfo? _pendingUpdate;
     private CancellationTokenSource? _pdfRenderCts;
     private bool _hudReady;
@@ -82,13 +85,16 @@ public partial class MainWindow : Window
     private readonly List<(Stroke Stroke, BoardPage Page, DateTime Created, double FadeSeconds)> _vanishingStrokes = [];
     private readonly DispatcherTimer _vanishTimer;
 
-    // Geometry tools (Ruler, Protractor, Compass)
+    // Geometry tools (Ruler, Protractor, Compass, Coordinate Axes)
     private Border? _rulerVisual;
     private double _rulerX = 320, _rulerY = 340, _rulerAngle;
     private Border? _protractorVisual;
     private double _protractorX = 680, _protractorY = 280, _protractorAngle;
     private Grid? _compassVisual;
     private double _compassX = 520, _compassY = 320, _compassRadius = 140;
+    private Border? _axesVisual;
+    private double _axesX = 480, _axesY = 240, _axesSize = 360;
+    private bool _recoveryPromptPending;
 
     // Pan & Zoom state (100% scale = 1.0 at startup)
     private Matrix _boardMatrix = Matrix.Identity;
@@ -105,15 +111,25 @@ public partial class MainWindow : Window
     private bool _isPalmErasing;
     private bool _stylusActive;
     private InkCanvasEditingMode _savedInkMode = InkCanvasEditingMode.Ink;
+    private readonly CaptnzDynamicRenderer _dynamicRenderer = new();
 
     // Suppress undo recording while programmatically syncing strokes
     private bool _suppressStrokeEvents;
     private readonly List<Stroke> _pendingErasedStrokes = [];
     private StrokeCollection? _lassoClipboard;
 
+    // Snip / Capture Region state
+    private bool _isSnipping;
+    private Point _snipStartPt;
+    private Point _snipEndPt;
+    private int? _snipTouchId;
+    private byte[]? _pendingSnipPngBytes;
+    private Rect _pendingSnipSurfaceRect;
+
     public MainWindow()
     {
         InitializeComponent();
+        BoardInkCanvas.DynamicRenderer = _dynamicRenderer;
 
         // Default Blackboard + White Ink + Ink mode immediately active
         CurrentPage.Background = BoardBackground.SolidBlack;
@@ -137,6 +153,8 @@ public partial class MainWindow : Window
                 SendToastToHud("QuickShape ready — lift pen to snap", 1000);
             }
         };
+
+        _recoveryPromptPending = CboardProjectService.HasRecoveryFile();
 
         _recoveryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _recoveryTimer.Tick += (_, _) => CboardProjectService.SaveRecovery(_pages, _currentPageIndex, PdfImportService.GetAllSessions());
@@ -349,15 +367,28 @@ public partial class MainWindow : Window
             color = $"#{_currentColor.R:X2}{_currentColor.G:X2}{_currentColor.B:X2}",
             tool = MapToolToWeb(_currentTool),
             lassoVisible = BoardInkCanvas.GetSelectedStrokes().Count > 0,
+            lassoBounds = GetSelectionScreenBounds(),
+            snipVisible = _pendingSnipPngBytes is { Length: > 0 },
+            snipBounds = GetScreenRectDto(SurfaceRectToScreenRect(_pendingSnipSurfaceRect)),
             smartChipVisible = _smartInkMode && CurrentPage.Strokes.Count > 0,
-            recoveryVisible = CboardProjectService.HasRecoveryFile(),
+            recoveryVisible = _recoveryPromptPending,
             touchLocked = _touchLocked,
+            geometryState = new
+            {
+                ruler = _rulerVisual != null,
+                protractor = _protractorVisual != null,
+                compass = _compassVisual != null,
+                axes = _axesVisual != null
+            },
             recentFiles = CboardProjectService.LoadRecentFiles(),
             pages = _pages.Select((p, i) => new
             {
                 label = !string.IsNullOrEmpty(p.PdfSessionId)
                     ? $"Slide {p.PdfPageIndex + 1}"
-                    : (p.BackgroundImageBytes != null ? $"Image {i + 1}" : $"Page {i + 1}")
+                    : (p.BackgroundImageBytes != null ? $"Image {i + 1}" : $"Page {i + 1}"),
+                type = !string.IsNullOrEmpty(p.PdfSessionId)
+                    ? "pdf"
+                    : (p.BackgroundImageBytes != null ? "image" : "blank")
             }).ToList()
         });
     }
@@ -432,7 +463,10 @@ public partial class MainWindow : Window
 
                 case "set-dash-style":
                     if (root.TryGetProperty("style", out var dsProp))
+                    {
                         _isDottedPattern = dsProp.GetString() == "dotted";
+                        _dynamicRenderer.IsDotted = _isDottedPattern;
+                    }
                     break;
 
                 case "set-vanish-fade":
@@ -468,11 +502,12 @@ public partial class MainWindow : Window
                         if (gName == "ruler") ToggleRuler();
                         else if (gName == "protractor") ToggleProtractor();
                         else if (gName == "compass") ToggleCompass();
+                        else if (gName == "axes") ToggleAxes();
                     }
                     break;
 
                 case "place-axes":
-                    PlaceCoordinateAxesCentered();
+                    ToggleAxes();
                     break;
 
                 case "place-chem-stencil":
@@ -503,6 +538,7 @@ public partial class MainWindow : Window
                     {
                         _stickyGridEnabled = sgProp.GetBoolean();
                         EditableTextBoxControl.SnapToGrid = _stickyGridEnabled;
+                        InteractiveKitElementControl.SnapToGrid = _stickyGridEnabled;
                     }
                     break;
 
@@ -542,6 +578,13 @@ public partial class MainWindow : Window
                     }
                     break;
 
+                case "duplicate-page":
+                    if (root.TryGetProperty("index", out var dupIdxProp))
+                    {
+                        DuplicatePage(dupIdxProp.GetInt32());
+                    }
+                    break;
+
                 case "set-background":
                     if (root.TryGetProperty("bg", out var bgProp))
                     {
@@ -571,8 +614,14 @@ public partial class MainWindow : Window
                 case "set-language":
                     if (root.TryGetProperty("lang", out var lgProp))
                     {
-                        LocalizationService.SetLanguage(lgProp.GetString() ?? "en");
-                        FlowDirection = LocalizationService.GetFlowDirection();
+                        string lang = lgProp.GetString() ?? "en";
+                        LocalizationService.SetLanguage(lang);
+                        _smartInkService.SelectedLanguageCode = lang switch
+                        {
+                            "ml" => "ml-IN",
+                            "ar" => "ar-SA",
+                            _ => "en-US"
+                        };
                     }
                     break;
 
@@ -621,7 +670,22 @@ public partial class MainWindow : Window
                     break;
 
                 case "lasso-paste":
+                case "lasso-duplicate":
                     LassoPasteHere();
+                    break;
+
+                case "lasso-move-resize":
+                    BoardInkCanvas.EditingMode = InkCanvasEditingMode.Select;
+                    SendToastToHud("Drag inside selection to move, handles to resize", 1800);
+                    break;
+
+                case "lasso-delete":
+                    DeleteSelectedStrokes();
+                    break;
+
+                case "lasso-color":
+                    if (root.TryGetProperty("color", out var lcProp))
+                        ChangeSelectedStrokesColor(ParseColorHex(lcProp.GetString(), _currentColor));
                     break;
 
                 case "lasso-to-text":
@@ -638,16 +702,46 @@ public partial class MainWindow : Window
                     SyncHudState();
                     break;
 
+                case "snip-insert":
+                    InsertPendingSnipAsImage();
+                    break;
+
+                case "snip-copy":
+                    CopyPendingSnipToClipboard();
+                    break;
+
+                case "snip-save":
+                    SavePendingSnipToPng();
+                    break;
+
+                case "snip-cancel":
+                    ClearSnipSelection();
+                    break;
+
                 case "smart-dismiss":
+                    _recentSmartInkStrokes.Clear();
                     PostToHud(new { type = "sync-state", smartChipVisible = false });
                     break;
 
+                case "tesseract-ocr-result":
+                    if (root.TryGetProperty("requestId", out var reqIdProp))
+                    {
+                        string reqId = reqIdProp.GetString() ?? "";
+                        string? ocrText = root.TryGetProperty("text", out var txtProp) ? txtProp.GetString() : null;
+                        if (_pendingOcrRequests.TryRemove(reqId, out var tcs))
+                            tcs.TrySetResult(ocrText);
+                    }
+                    break;
+
                 case "recovery-restore":
+                    _recoveryPromptPending = false;
                     await RestoreRecoverySessionAsync();
                     break;
 
                 case "recovery-dismiss":
+                    _recoveryPromptPending = false;
                     CboardProjectService.ClearRecovery();
+                    PostToHud(new { type = "sync-state", recoveryVisible = false });
                     break;
 
                 case "install-update":
@@ -673,6 +767,7 @@ public partial class MainWindow : Window
         "laser-red" => ToolType.LaserRed,
         "laser-blue" => ToolType.LaserBlue,
         "lasso" => ToolType.Select,
+        "snip" => ToolType.Snip,
         "hand" => ToolType.Hand,
         _ => ToolType.PenFountain
     };
@@ -692,6 +787,7 @@ public partial class MainWindow : Window
         ToolType.LaserRed => "laser-red",
         ToolType.LaserBlue => "laser-blue",
         ToolType.Select => "lasso",
+        ToolType.Snip => "snip",
         ToolType.Hand => "hand",
         _ => "calligraphy"
     };
@@ -714,7 +810,7 @@ public partial class MainWindow : Window
         else
             _currentColor = c;
 
-        if (_currentTool is ToolType.EraserStroke or ToolType.EraserPoint or ToolType.Select or ToolType.Hand)
+        if (_currentTool is ToolType.EraserStroke or ToolType.EraserPoint or ToolType.Select or ToolType.Snip or ToolType.Hand)
             SetActiveTool(ToolType.PenFountain);
         else
             ApplyInkAttributes();
@@ -726,6 +822,9 @@ public partial class MainWindow : Window
 
         if (tool != ToolType.Select && BoardInkCanvas.GetSelectedStrokes().Count > 0)
             BoardInkCanvas.Select(new StrokeCollection());
+
+        if (tool != ToolType.Snip && (_pendingSnipPngBytes != null || SnipOverlayCanvas.Children.Count > 0))
+            ClearSnipSelection();
 
         switch (tool)
         {
@@ -742,6 +841,12 @@ public partial class MainWindow : Window
             case ToolType.Select:
                 BoardInkCanvas.EditingMode = InkCanvasEditingMode.Select;
                 BoardInkCanvas.Cursor = Cursors.Arrow;
+                break;
+
+            case ToolType.Snip:
+                BoardInkCanvas.EditingMode = InkCanvasEditingMode.None;
+                BoardInkCanvas.Cursor = Cursors.Cross;
+                SendToastToHud("Drag a rectangle anywhere on the board to capture", 1800);
                 break;
 
             case ToolType.Hand:
@@ -761,6 +866,8 @@ public partial class MainWindow : Window
                 ApplyInkAttributes();
                 break;
         }
+        _dynamicRenderer.ActiveTool = tool;
+        _dynamicRenderer.IsDotted = _isDottedPattern;
         _savedInkMode = BoardInkCanvas.EditingMode;
     }
 
@@ -784,6 +891,7 @@ public partial class MainWindow : Window
                 break;
 
             case ToolType.PenFineliner:
+            case ToolType.PenDashed:
                 ignorePressure = true;
                 break;
 
@@ -836,6 +944,7 @@ public partial class MainWindow : Window
     private void LoadPage(int index)
     {
         _currentPageIndex = Math.Clamp(index, 0, _pages.Count - 1);
+        _recentSmartInkStrokes.Clear();
         var page = CurrentPage;
 
         _suppressStrokeEvents = true;
@@ -855,13 +964,14 @@ public partial class MainWindow : Window
                 if (session.TryGetCachedPage(page.PdfPageIndex, out var cachedBmp) && cachedBmp != null)
                 {
                     BackgroundImageLayer.Source = cachedBmp;
-                    BackgroundImageLayer.Visibility = Visibility.Visible;
+                    BackgroundImageFrame.Visibility = Visibility.Visible;
+                    UpdateBackgroundImageLayout();
                     session.PrefetchNeighbors(page.PdfPageIndex, Math.Max(1280, BoardViewport.ActualWidth), Math.Max(720, BoardViewport.ActualHeight));
                 }
                 else
                 {
                     BackgroundImageLayer.Source = null;
-                    BackgroundImageLayer.Visibility = Visibility.Collapsed;
+                    BackgroundImageFrame.Visibility = Visibility.Collapsed;
                     _pdfRenderCts = new CancellationTokenSource();
                     var ct = _pdfRenderCts.Token;
                     double vw = Math.Max(1280, BoardViewport.ActualWidth);
@@ -873,12 +983,13 @@ public partial class MainWindow : Window
         else if (page.BackgroundImageBytes is { Length: > 0 } bgBytes)
         {
             BackgroundImageLayer.Source = BytesToBitmapImage(bgBytes);
-            BackgroundImageLayer.Visibility = Visibility.Visible;
+            BackgroundImageFrame.Visibility = Visibility.Visible;
+            UpdateBackgroundImageLayout();
         }
         else
         {
             BackgroundImageLayer.Source = null;
-            BackgroundImageLayer.Visibility = Visibility.Collapsed;
+            BackgroundImageFrame.Visibility = Visibility.Collapsed;
         }
 
         RebuildShapesAndImages();
@@ -895,7 +1006,8 @@ public partial class MainWindow : Window
             if (CurrentPage.PdfSessionId == session.Id && CurrentPage.PdfPageIndex == pageIndex)
             {
                 BackgroundImageLayer.Source = bmp;
-                BackgroundImageLayer.Visibility = Visibility.Visible;
+                BackgroundImageFrame.Visibility = Visibility.Visible;
+                UpdateBackgroundImageLayout();
                 session.PrefetchNeighbors(pageIndex, vw, vh);
             }
         }
@@ -904,10 +1016,36 @@ public partial class MainWindow : Window
 
     private void UpdateBackgroundImageLayout()
     {
-        double w = BoardViewport.ActualWidth > 0 ? BoardViewport.ActualWidth : SystemParameters.PrimaryScreenWidth;
-        double h = BoardViewport.ActualHeight > 0 ? BoardViewport.ActualHeight : SystemParameters.PrimaryScreenHeight;
-        BackgroundImageLayer.Width = w;
-        BackgroundImageLayer.Height = h;
+        double vw = BoardViewport.ActualWidth > 0 ? BoardViewport.ActualWidth : SystemParameters.PrimaryScreenWidth;
+        double vh = BoardViewport.ActualHeight > 0 ? BoardViewport.ActualHeight : SystemParameters.PrimaryScreenHeight;
+
+        double marginX = Math.Clamp(vw * 0.045, 36, 76);
+        double marginY = Math.Clamp(vh * 0.045, 28, 64);
+        double availW = Math.Max(240, vw - marginX * 2);
+        double availH = Math.Max(180, vh - marginY * 2);
+
+        if (BackgroundImageLayer.Source is BitmapSource bmp && bmp.PixelWidth > 0 && bmp.PixelHeight > 0)
+        {
+            double fitScale = Math.Min(availW / bmp.PixelWidth, availH / bmp.PixelHeight);
+            double drawW = Math.Round(bmp.PixelWidth * fitScale);
+            double drawH = Math.Round(bmp.PixelHeight * fitScale);
+            double left = Math.Round((vw - drawW) / 2.0);
+            double top = Math.Round((vh - drawH) / 2.0);
+
+            BackgroundImageFrame.Width = drawW;
+            BackgroundImageFrame.Height = drawH;
+            BackgroundImageFrame.Margin = new Thickness(left, top, 0, 0);
+            BackgroundImageLayer.Width = drawW;
+            BackgroundImageLayer.Height = drawH;
+        }
+        else
+        {
+            BackgroundImageFrame.Width = availW;
+            BackgroundImageFrame.Height = availH;
+            BackgroundImageFrame.Margin = new Thickness(Math.Round((vw - availW) / 2.0), Math.Round((vh - availH) / 2.0), 0, 0);
+            BackgroundImageLayer.Width = availW;
+            BackgroundImageLayer.Height = availH;
+        }
     }
 
     private void ApplyBoardBackground(BoardBackground bg)
@@ -924,8 +1062,20 @@ public partial class MainWindow : Window
     private void RebuildShapesAndImages()
     {
         ShapesAndImagesCanvas.Children.Clear();
+        for (int i = GeometryOverlayCanvas.Children.Count - 1; i >= 0; i--)
+        {
+            if (GeometryOverlayCanvas.Children[i] is InteractiveKitElementControl)
+                GeometryOverlayCanvas.Children.RemoveAt(i);
+        }
+
         foreach (var imgData in CurrentPage.Images)
         {
+            if (imgData.IsKitElement)
+            {
+                AddKitElementToCanvas(imgData, selectInitially: false);
+                continue;
+            }
+
             var img = new Image
             {
                 Source = imgData.ToBitmapImage(),
@@ -974,6 +1124,90 @@ public partial class MainWindow : Window
             var path = ShapeRenderer.CreateShapePath(sh);
             ShapesAndImagesCanvas.Children.Add(path);
         }
+    }
+
+    private void AddKitElementToCanvas(BoardImageData imgData, bool selectInitially)
+    {
+        if (selectInitially) DeselectAllKitElements();
+        var ctrl = new InteractiveKitElementControl(imgData, selectInitially);
+        ctrl.Selected += selected => DeselectAllKitElements(selected);
+        ctrl.DeleteRequested += c =>
+        {
+            CurrentPage.Images.Remove(c.Data);
+            GeometryOverlayCanvas.Children.Remove(c);
+            CurrentPage.RecordCommand(new ImageRemovedCommand(c.Data));
+        };
+        GeometryOverlayCanvas.Children.Add(ctrl);
+    }
+
+    private void DeselectAllKitElements(InteractiveKitElementControl? except = null)
+    {
+        foreach (var child in GeometryOverlayCanvas.Children)
+        {
+            if (child is InteractiveKitElementControl kitCtrl && !ReferenceEquals(kitCtrl, except))
+                kitCtrl.SetSelected(false);
+        }
+    }
+
+    private void DuplicatePage(int index)
+    {
+        if (index < 0 || index >= _pages.Count) return;
+        var src = _pages[index];
+        var copy = new BoardPage
+        {
+            Background = src.Background,
+            BackgroundImageBytes = src.BackgroundImageBytes?.ToArray(),
+            PdfSessionId = src.PdfSessionId,
+            PdfPageIndex = src.PdfPageIndex
+        };
+        foreach (var s in src.Strokes)
+            copy.Strokes.Add(s.Clone());
+        foreach (var sh in src.Shapes)
+        {
+            copy.Shapes.Add(new BoardShapeData
+            {
+                ShapeType = sh.ShapeType,
+                Start = sh.Start,
+                End = sh.End,
+                Color = sh.Color,
+                StrokeWidth = sh.StrokeWidth,
+                IsDashed = sh.IsDashed
+            });
+        }
+        foreach (var t in src.Texts)
+        {
+            copy.Texts.Add(new BoardTextData
+            {
+                Text = t.Text,
+                X = t.X,
+                Y = t.Y,
+                Width = t.Width,
+                Height = t.Height,
+                FontSize = t.FontSize,
+                FontFamily = t.FontFamily,
+                IsBold = t.IsBold,
+                IsItalic = t.IsItalic,
+                Color = t.Color,
+                IsStickyNote = t.IsStickyNote,
+                StickyBackground = t.StickyBackground,
+                RotationDeg = t.RotationDeg
+            });
+        }
+        foreach (var img in src.Images)
+        {
+            copy.Images.Add(new BoardImageData
+            {
+                PngBytes = img.PngBytes.ToArray(),
+                X = img.X,
+                Y = img.Y,
+                Width = img.Width,
+                Height = img.Height,
+                RotationDeg = img.RotationDeg,
+                IsKitElement = img.IsKitElement
+            });
+        }
+        _pages.Insert(index + 1, copy);
+        LoadPage(index + 1);
     }
 
     private void RebuildTextBoxes()
@@ -1033,12 +1267,13 @@ public partial class MainWindow : Window
 
         _suppressStrokeEvents = true;
         CurrentPage.Strokes.Clear();
+        _recentSmartInkStrokes.Clear();
         CurrentPage.Shapes.Clear();
         CurrentPage.Texts.Clear();
         CurrentPage.Images.Clear();
         CurrentPage.BackgroundImageBytes = null;
         BackgroundImageLayer.Source = null;
-        BackgroundImageLayer.Visibility = Visibility.Collapsed;
+        BackgroundImageFrame.Visibility = Visibility.Collapsed;
         _suppressStrokeEvents = false;
 
         CurrentPage.RecordCommand(cmd);
@@ -1067,7 +1302,7 @@ public partial class MainWindow : Window
             : _currentColor;
     }
 
-    private void PlaceImageBytesCentered(byte[] pngBytes, double w, double h)
+    private void PlaceImageBytesCentered(byte[] pngBytes, double w, double h, bool isKitElement = false)
     {
         if (pngBytes.Length == 0) return;
         var center = GetViewportCenterInSurface();
@@ -1085,39 +1320,27 @@ public partial class MainWindow : Window
             X = x,
             Y = y,
             Width = w,
-            Height = h
+            Height = h,
+            IsKitElement = isKitElement
         };
         CurrentPage.Images.Add(imgData);
         CurrentPage.RecordCommand(new ImageAddedCommand(imgData));
-        RebuildShapesAndImages();
-    }
-
-    private void PlaceCoordinateAxesCentered()
-    {
-        var center = GetViewportCenterInSurface();
-        var sh = new BoardShapeData
-        {
-            ShapeType = ToolType.ShapeAxes,
-            Start = new Point(center.X - 180, center.Y - 180),
-            End = new Point(center.X + 180, center.Y + 180),
-            Color = GetKitStrokeColor(),
-            StrokeWidth = 2.6
-        };
-        CurrentPage.Shapes.Add(sh);
-        CurrentPage.RecordCommand(new ShapeAddedCommand(sh));
-        RebuildShapesAndImages();
+        if (isKitElement)
+            AddKitElementToCanvas(imgData, selectInitially: true);
+        else
+            RebuildShapesAndImages();
     }
 
     private void PlaceChemStencilCentered(string id)
     {
         var (bytes, w, h) = ChemistryService.RenderStencilPng(id, GetKitStrokeColor());
-        PlaceImageBytesCentered(bytes, w, h);
+        PlaceImageBytesCentered(bytes, w, h, isKitElement: true);
     }
 
     private void PlaceChemFormulaCentered(string formula)
     {
         var (bytes, w, h) = ChemistryService.RenderFormulaPng(formula, GetKitStrokeColor(), CurrentPage.Background.IsDark());
-        PlaceImageBytesCentered(bytes, w, h);
+        PlaceImageBytesCentered(bytes, w, h, isKitElement: true);
     }
 
     private void PlacePeriodicElementCentered(int atomicNumber)
@@ -1125,7 +1348,7 @@ public partial class MainWindow : Window
         var el = PeriodicTableData.Elements.FirstOrDefault(e => e.Number == atomicNumber);
         if (el == null) return;
         var (bytes, w, h) = ChemistryService.RenderElementBadgePng(el);
-        PlaceImageBytesCentered(bytes, w, h);
+        PlaceImageBytesCentered(bytes, w, h, isKitElement: true);
     }
 
     private void PlaceStickyNoteCentered(Color bg)
@@ -1179,37 +1402,23 @@ public partial class MainWindow : Window
             activeStroke = smoothed;
         }
 
-        // 1. Dashed / Dotted Pen post-process
-        if (_currentTool == ToolType.PenDashed)
-        {
-            var dashed = BuildDashedStroke(activeStroke, _isDottedPattern);
-            _suppressStrokeEvents = true;
-            CurrentPage.Strokes.Remove(activeStroke);
-            foreach (var seg in dashed)
-            {
-                CurrentPage.Strokes.Add(seg);
-                CurrentPage.RecordCommand(new StrokeAddedCommand(seg));
-            }
-            _suppressStrokeEvents = false;
-            return;
-        }
-
-        // 2. Ruler edge-snapping
+        // 1. Ruler edge-snapping
         if (_rulerVisual != null && _currentTool != ToolType.Highlighter)
         {
             var snapped = TrySnapStrokeToRuler(activeStroke);
             if (snapped != null)
             {
+                var wrappedSnap = CustomStrokeMetadata.Wrap(snapped, _currentTool, _isDottedPattern, _nibAngleDeg);
                 _suppressStrokeEvents = true;
                 CurrentPage.Strokes.Remove(activeStroke);
-                CurrentPage.Strokes.Add(snapped);
+                CurrentPage.Strokes.Add(wrappedSnap);
                 _suppressStrokeEvents = false;
-                CurrentPage.RecordCommand(new StrokeAddedCommand(snapped));
+                CurrentPage.RecordCommand(new StrokeAddedCommand(wrappedSnap));
                 return;
             }
         }
 
-        // 3. Highlighter straight-line snap
+        // 2. Highlighter straight-line snap
         if (_currentTool == ToolType.Highlighter && _highlighterSnap)
         {
             var straightened = TryStraightenHighlighterStroke(activeStroke);
@@ -1224,8 +1433,8 @@ public partial class MainWindow : Window
             }
         }
 
-        // 4. QuickShape 450ms hold-to-snap
-        if (_quickShapeEnabled && _quickShapeHeldLongEnough && _currentTool != ToolType.Highlighter && _currentTool != ToolType.PenVanishing)
+        // 3. QuickShape 450ms hold-to-snap
+        if (_quickShapeEnabled && _quickShapeHeldLongEnough && _currentTool != ToolType.Highlighter && _currentTool != ToolType.PenVanishing && _currentTool != ToolType.PenDashed)
         {
             _quickShapeHeldLongEnough = false;
             var pts = activeStroke.StylusPoints.Select(sp => sp.ToPoint()).ToList();
@@ -1252,6 +1461,17 @@ public partial class MainWindow : Window
         }
         _quickShapeHeldLongEnough = false;
 
+        // 4. Upgrade to custom Stroke subclass (DashedStroke, CalligraphyStroke, ChalkStroke, PencilStroke)
+        var customStroke = CustomStrokeMetadata.Wrap(activeStroke, _currentTool, _isDottedPattern, _nibAngleDeg);
+        if (!ReferenceEquals(customStroke, activeStroke))
+        {
+            _suppressStrokeEvents = true;
+            CurrentPage.Strokes.Remove(activeStroke);
+            CurrentPage.Strokes.Add(customStroke);
+            _suppressStrokeEvents = false;
+            activeStroke = customStroke;
+        }
+
         CurrentPage.RecordCommand(new StrokeAddedCommand(activeStroke));
 
         // 5. Vanishing Ink or Auto-Vanish on Slides (3s laser ink)
@@ -1270,7 +1490,27 @@ public partial class MainWindow : Window
         }
 
         if (_smartInkMode && _currentTool != ToolType.Highlighter)
-            PostToHud(new { type = "sync-state", smartChipVisible = true });
+        {
+            _recentSmartInkStrokes.Add(activeStroke);
+            PostToHud(new
+            {
+                type = "sync-state",
+                smartChipVisible = true,
+                smartChipBounds = GetScreenRectDto(SurfaceRectToScreenRect(GetCombinedStrokeBounds(_recentSmartInkStrokes)))
+            });
+        }
+    }
+
+    private static Rect GetCombinedStrokeBounds(IEnumerable<Stroke> strokes)
+    {
+        Rect combined = Rect.Empty;
+        foreach (var s in strokes)
+        {
+            var b = s.GetBounds();
+            if (!b.IsEmpty)
+                combined = combined.IsEmpty ? b : Rect.Union(combined, b);
+        }
+        return combined;
     }
 
     private static Stroke ApplyStreamlineSmoothing(Stroke src, double factor)
@@ -1313,46 +1553,6 @@ public partial class MainWindow : Window
             }
         }
         if (_vanishingStrokes.Count == 0) _vanishTimer.Stop();
-    }
-
-    private static List<Stroke> BuildDashedStroke(Stroke src, bool dotted = false)
-    {
-        var result = new List<Stroke>();
-        var pts = src.StylusPoints;
-        if (pts.Count < 2) { result.Add(src); return result; }
-
-        double dashLen = dotted ? Math.Max(4, src.DrawingAttributes.Width * 0.9) : Math.Max(14, src.DrawingAttributes.Width * 3.2);
-        double gapLen = dotted ? Math.Max(10, src.DrawingAttributes.Width * 2.2) : dashLen * 0.75;
-        bool drawing = true;
-        double accum = 0;
-        var cur = new StylusPointCollection { pts[0] };
-
-        for (int i = 1; i < pts.Count; i++)
-        {
-            double dx = pts[i].X - pts[i - 1].X;
-            double dy = pts[i].Y - pts[i - 1].Y;
-            accum += Math.Sqrt(dx * dx + dy * dy);
-            if (drawing)
-            {
-                cur.Add(pts[i]);
-                if (accum >= dashLen)
-                {
-                    result.Add(new Stroke(cur, src.DrawingAttributes.Clone()));
-                    cur = new StylusPointCollection();
-                    drawing = false;
-                    accum = 0;
-                }
-            }
-            else if (accum >= gapLen)
-            {
-                drawing = true;
-                accum = 0;
-                cur = new StylusPointCollection { pts[i] };
-            }
-        }
-        if (drawing && cur.Count >= 2)
-            result.Add(new Stroke(cur, src.DrawingAttributes.Clone()));
-        return result.Count > 0 ? result : [src];
     }
 
     private static Stroke? TryStraightenHighlighterStroke(Stroke stroke)
@@ -1427,11 +1627,88 @@ public partial class MainWindow : Window
 
     private void BoardInkCanvas_SelectionChanged(object sender, EventArgs e)
     {
+        SyncLassoHudState();
+    }
+
+    private void SyncLassoHudState()
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
         PostToHud(new
         {
             type = "sync-state",
-            lassoVisible = BoardInkCanvas.GetSelectedStrokes().Count > 0
+            lassoVisible = sel.Count > 0,
+            lassoBounds = GetSelectionScreenBounds()
         });
+    }
+
+    private object? GetSelectionScreenBounds()
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        if (sel.Count == 0) return null;
+        return GetScreenRectDto(SurfaceRectToScreenRect(sel.GetBounds()));
+    }
+
+    private Rect SurfaceRectToScreenRect(Rect surfaceRect)
+    {
+        if (surfaceRect.IsEmpty || surfaceRect.Width <= 0 || surfaceRect.Height <= 0)
+            return Rect.Empty;
+        var p1 = _boardMatrix.Transform(surfaceRect.TopLeft);
+        var p2 = _boardMatrix.Transform(surfaceRect.BottomRight);
+        return new Rect(
+            Math.Min(p1.X, p2.X),
+            Math.Min(p1.Y, p2.Y),
+            Math.Abs(p2.X - p1.X),
+            Math.Abs(p2.Y - p1.Y));
+    }
+
+    private Rect ScreenRectToSurfaceRect(Rect screenRect)
+    {
+        if (screenRect.IsEmpty || screenRect.Width <= 0 || screenRect.Height <= 0)
+            return Rect.Empty;
+        var inv = _boardMatrix;
+        if (!inv.HasInverse) return screenRect;
+        inv.Invert();
+        var p1 = inv.Transform(screenRect.TopLeft);
+        var p2 = inv.Transform(screenRect.BottomRight);
+        return new Rect(
+            Math.Min(p1.X, p2.X),
+            Math.Min(p1.Y, p2.Y),
+            Math.Abs(p2.X - p1.X),
+            Math.Abs(p2.Y - p1.Y));
+    }
+
+    private static object? GetScreenRectDto(Rect rect)
+    {
+        if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0) return null;
+        return new { x = rect.X, y = rect.Y, w = rect.Width, h = rect.Height };
+    }
+
+    private void DeleteSelectedStrokes()
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        if (sel.Count == 0) return;
+
+        var removed = sel.ToList();
+        _suppressStrokeEvents = true;
+        BoardInkCanvas.Select(new StrokeCollection());
+        foreach (var s in removed)
+            CurrentPage.Strokes.Remove(s);
+        _suppressStrokeEvents = false;
+
+        CurrentPage.RecordCommand(new StrokesReplacedCommand(removed, []));
+        SyncLassoHudState();
+        SendToastToHud("Selection deleted", 1200);
+    }
+
+    private void ChangeSelectedStrokesColor(Color newColor)
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        if (sel.Count == 0) return;
+
+        foreach (var s in sel)
+            CustomStrokeMetadata.ApplyColor(s, newColor);
+
+        SyncLassoHudState();
     }
 
     private void LassoPasteHere()
@@ -1453,6 +1730,7 @@ public partial class MainWindow : Window
         _suppressStrokeEvents = false;
         CurrentPage.RecordCommand(new StrokesReplacedCommand([], clones.ToList()));
         BoardInkCanvas.Select(clones);
+        SyncLassoHudState();
     }
 
     private void LassoSnipToNewPage()
@@ -1468,6 +1746,227 @@ public partial class MainWindow : Window
         BoardInkCanvas.Select(new StrokeCollection());
         LoadPage(_currentPageIndex + 1);
         SendToastToHud("Snipped to new page", 1400);
+    }
+
+    private void DrawSnipMarquee(Point a, Point b)
+    {
+        SnipOverlayCanvas.Children.Clear();
+        double vw = BoardViewport.ActualWidth > 0 ? BoardViewport.ActualWidth : ActualWidth;
+        double vh = BoardViewport.ActualHeight > 0 ? BoardViewport.ActualHeight : ActualHeight;
+
+        double x = Math.Clamp(Math.Min(a.X, b.X), 0, vw);
+        double y = Math.Clamp(Math.Min(a.Y, b.Y), 0, vh);
+        double right = Math.Clamp(Math.Max(a.X, b.X), 0, vw);
+        double bottom = Math.Clamp(Math.Max(a.Y, b.Y), 0, vh);
+        double w = Math.Max(0, right - x);
+        double h = Math.Max(0, bottom - y);
+
+        var cropRect = new Rect(x, y, w, h);
+        var veilGeom = new CombinedGeometry(
+            GeometryCombineMode.Exclude,
+            new RectangleGeometry(new Rect(0, 0, vw, vh)),
+            new RectangleGeometry(cropRect));
+        SnipOverlayCanvas.Children.Add(new Path
+        {
+            Data = veilGeom,
+            Fill = new SolidColorBrush(Color.FromArgb(95, 8, 12, 22))
+        });
+
+        var outline = new Rectangle
+        {
+            Width = w,
+            Height = h,
+            Stroke = new SolidColorBrush(Color.FromRgb(77, 139, 255)),
+            StrokeThickness = 2.0,
+            StrokeDashArray = [6, 4],
+            Fill = Brushes.Transparent
+        };
+        Canvas.SetLeft(outline, x);
+        Canvas.SetTop(outline, y);
+        SnipOverlayCanvas.Children.Add(outline);
+
+        if (w >= 28 && h >= 20)
+        {
+            var dimPill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(220, 24, 27, 34)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(77, 139, 255)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3, 7, 3),
+                Child = new TextBlock
+                {
+                    Text = $"{(int)Math.Round(w)} × {(int)Math.Round(h)}",
+                    Foreground = Brushes.White,
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold
+                }
+            };
+            Canvas.SetLeft(dimPill, x);
+            Canvas.SetTop(dimPill, y > 30 ? y - 26 : y + 6);
+            SnipOverlayCanvas.Children.Add(dimPill);
+        }
+    }
+
+    private void FinishSnipCapture(Point a, Point b)
+    {
+        double vw = BoardViewport.ActualWidth > 0 ? BoardViewport.ActualWidth : ActualWidth;
+        double vh = BoardViewport.ActualHeight > 0 ? BoardViewport.ActualHeight : ActualHeight;
+
+        double x = Math.Clamp(Math.Min(a.X, b.X), 0, vw);
+        double y = Math.Clamp(Math.Min(a.Y, b.Y), 0, vh);
+        double right = Math.Clamp(Math.Max(a.X, b.X), 0, vw);
+        double bottom = Math.Clamp(Math.Max(a.Y, b.Y), 0, vh);
+        double w = right - x;
+        double h = bottom - y;
+
+        if (w < 16 || h < 16)
+        {
+            ClearSnipSelection();
+            return;
+        }
+
+        var screenRect = new Rect(x, y, w, h);
+        _pendingSnipPngBytes = CaptureViewportRegionPng(screenRect);
+        if (_pendingSnipPngBytes == null || _pendingSnipPngBytes.Length == 0)
+        {
+            ClearSnipSelection();
+            SendToastToHud("Could not capture region", 1800);
+            return;
+        }
+
+        _pendingSnipSurfaceRect = ScreenRectToSurfaceRect(screenRect);
+        DrawSnipMarquee(screenRect.TopLeft, screenRect.BottomRight);
+        PostToHud(new
+        {
+            type = "sync-state",
+            snipVisible = true,
+            snipBounds = GetScreenRectDto(screenRect)
+        });
+    }
+
+    private byte[]? CaptureViewportRegionPng(Rect screenRect)
+    {
+        var prevVis = SnipOverlayCanvas.Visibility;
+        SnipOverlayCanvas.Visibility = Visibility.Collapsed;
+        SnipOverlayCanvas.UpdateLayout();
+
+        try
+        {
+            double dpiScale = Math.Max(2.0, VisualTreeHelper.GetDpi(this).DpiScaleX);
+            double vw = Math.Max(1, BoardViewport.ActualWidth);
+            double vh = Math.Max(1, BoardViewport.ActualHeight);
+
+            int fullW = Math.Max(1, (int)Math.Ceiling(vw * dpiScale));
+            int fullH = Math.Max(1, (int)Math.Ceiling(vh * dpiScale));
+            var rtb = new RenderTargetBitmap(fullW, fullH, 96.0 * dpiScale, 96.0 * dpiScale, PixelFormats.Pbgra32);
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new VisualBrush(BoardViewport) { Stretch = Stretch.None }, null, new Rect(0, 0, vw, vh));
+            }
+            rtb.Render(dv);
+
+            int cx = Math.Clamp((int)Math.Floor(screenRect.X * dpiScale), 0, fullW - 1);
+            int cy = Math.Clamp((int)Math.Floor(screenRect.Y * dpiScale), 0, fullH - 1);
+            int cw = Math.Clamp((int)Math.Ceiling(screenRect.Width * dpiScale), 1, fullW - cx);
+            int ch = Math.Clamp((int)Math.Ceiling(screenRect.Height * dpiScale), 1, fullH - cy);
+
+            var cropped = new CroppedBitmap(rtb, new Int32Rect(cx, cy, cw, ch));
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(cropped));
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            return ms.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            SnipOverlayCanvas.Visibility = prevVis;
+        }
+    }
+
+    private void InsertPendingSnipAsImage()
+    {
+        if (_pendingSnipPngBytes is not { Length: > 0 } bytes) return;
+
+        var rect = _pendingSnipSurfaceRect;
+        if (rect.IsEmpty || rect.Width < 10 || rect.Height < 10)
+        {
+            var bmp = BytesToBitmapImage(bytes);
+            PlaceImageBytesCentered(bytes, bmp.PixelWidth * 0.5, bmp.PixelHeight * 0.5, isKitElement: true);
+        }
+        else
+        {
+            var imgData = new BoardImageData
+            {
+                PngBytes = bytes,
+                X = rect.X + 20,
+                Y = rect.Y + 20,
+                Width = rect.Width,
+                Height = rect.Height,
+                IsKitElement = true
+            };
+            CurrentPage.Images.Add(imgData);
+            CurrentPage.RecordCommand(new ImageAddedCommand(imgData));
+            AddKitElementToCanvas(imgData, selectInitially: true);
+        }
+
+        ClearSnipSelection();
+        SendToastToHud("Snip inserted as movable image", 1800);
+    }
+
+    private void CopyPendingSnipToClipboard()
+    {
+        if (_pendingSnipPngBytes is not { Length: > 0 } bytes) return;
+        try
+        {
+            var bmp = BytesToBitmapImage(bytes);
+            Clipboard.SetImage(bmp);
+            ClearSnipSelection();
+            SendToastToHud("Snip copied to clipboard", 1600);
+        }
+        catch (Exception ex)
+        {
+            SendToastToHud($"Clipboard copy failed: {ex.Message}", 2600);
+        }
+    }
+
+    private void SavePendingSnipToPng()
+    {
+        if (_pendingSnipPngBytes is not { Length: > 0 } bytes) return;
+        var dlg = new SaveFileDialog
+        {
+            Title = "Save Board Snip as PNG",
+            Filter = "PNG Image (*.png)|*.png",
+            FileName = $"CaptnzBoard_Snip_{DateTime.Now:yyyyMMdd_HHmmss}.png"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        try
+        {
+            File.WriteAllBytes(dlg.FileName, bytes);
+            ClearSnipSelection();
+            SendToastToHud("Snip saved as PNG", 1800);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not save snip:\n{ex.Message}", "Save PNG", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void ClearSnipSelection()
+    {
+        _isSnipping = false;
+        _snipTouchId = null;
+        _pendingSnipPngBytes = null;
+        _pendingSnipSurfaceRect = Rect.Empty;
+        SnipOverlayCanvas.Children.Clear();
+        PostToHud(new { type = "sync-state", snipVisible = false });
     }
 
     #endregion
@@ -1517,7 +2016,40 @@ public partial class MainWindow : Window
 
     #endregion
 
-    #region Geometry Tools (Ruler, Protractor, Compass)
+    #region Geometry Tools (Ruler, Protractor, Compass, Coordinate Axes)
+
+    private static Button CreateKitCloseButton(string toolTip, Action onClose)
+    {
+        var borderFactory = new FrameworkElementFactory(typeof(Border));
+        borderFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(224, 72, 72)));
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(12));
+        borderFactory.SetValue(Border.BorderBrushProperty, Brushes.White);
+        borderFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1.2));
+
+        var textFactory = new FrameworkElementFactory(typeof(TextBlock));
+        textFactory.SetValue(TextBlock.TextProperty, "✕");
+        textFactory.SetValue(TextBlock.ForegroundProperty, Brushes.White);
+        textFactory.SetValue(TextBlock.FontSizeProperty, 11.0);
+        textFactory.SetValue(TextBlock.FontWeightProperty, FontWeights.Bold);
+        textFactory.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        textFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        borderFactory.AppendChild(textFactory);
+
+        var btn = new Button
+        {
+            Width = 24,
+            Height = 24,
+            Cursor = Cursors.Hand,
+            ToolTip = toolTip,
+            Template = new ControlTemplate(typeof(Button)) { VisualTree = borderFactory }
+        };
+        btn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            onClose();
+        };
+        return btn;
+    }
 
     private void ToggleRuler()
     {
@@ -1561,6 +2093,23 @@ public partial class MainWindow : Window
         PostToHud(new { type = "geometry-state", tool = "compass", active = true });
     }
 
+    private void ToggleAxes()
+    {
+        if (_axesVisual != null)
+        {
+            GeometryOverlayCanvas.Children.Remove(_axesVisual);
+            _axesVisual = null;
+            PostToHud(new { type = "geometry-state", tool = "axes", active = false });
+            return;
+        }
+        var center = GetViewportCenterInSurface();
+        _axesX = center.X - _axesSize / 2.0;
+        _axesY = center.Y - _axesSize / 2.0;
+        _axesVisual = CreateAxesVisual();
+        GeometryOverlayCanvas.Children.Add(_axesVisual);
+        PostToHud(new { type = "geometry-state", tool = "axes", active = true });
+    }
+
     private Border CreateRulerVisual()
     {
         var canvas = new Canvas { Width = 520, Height = 68 };
@@ -1574,13 +2123,19 @@ public partial class MainWindow : Window
                 StrokeThickness = major ? 1.6 : 1.0
             });
         }
-        canvas.Children.Add(new TextBlock
+        var label = new TextBlock
         {
             Text = $"RULER • {(int)Math.Round(_rulerAngle)}° (Drag to move, corner to rotate)",
             Foreground = new SolidColorBrush(Color.FromRgb(166, 176, 194)),
             FontSize = 11,
             Margin = new Thickness(16, 36, 0, 0)
-        });
+        };
+        canvas.Children.Add(label);
+
+        var closeBtn = CreateKitCloseButton("Hide Ruler", ToggleRuler);
+        Canvas.SetLeft(closeBtn, 460);
+        Canvas.SetTop(closeBtn, 22);
+        canvas.Children.Add(closeBtn);
 
         var rotThumb = new Thumb
         {
@@ -1595,6 +2150,7 @@ public partial class MainWindow : Window
         {
             _rulerAngle = (_rulerAngle + (e.HorizontalChange + e.VerticalChange) * 0.4) % 360;
             _rulerVisual!.RenderTransform = new RotateTransform(_rulerAngle);
+            label.Text = $"RULER • {(int)Math.Round(_rulerAngle)}° (Drag to move, corner to rotate)";
         };
         canvas.Children.Add(rotThumb);
 
@@ -1615,7 +2171,15 @@ public partial class MainWindow : Window
 
         bool dragging = false;
         Point last = default;
-        border.MouseLeftButtonDown += (_, e) => { dragging = true; last = e.GetPosition(GeometryOverlayCanvas); border.CaptureMouse(); e.Handled = true; };
+        border.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src && (IsDescendantOf(src, closeBtn) || IsDescendantOf(src, rotThumb)))
+                return;
+            dragging = true;
+            last = e.GetPosition(GeometryOverlayCanvas);
+            border.CaptureMouse();
+            e.Handled = true;
+        };
         border.MouseMove += (_, e) =>
         {
             if (!dragging) return;
@@ -1657,6 +2221,12 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 0, 0, 12)
         });
 
+        var closeBtn = CreateKitCloseButton("Hide Protractor", ToggleProtractor);
+        closeBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        closeBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        closeBtn.Margin = new Thickness(14, 0, 0, 10);
+        grid.Children.Add(closeBtn);
+
         var rotBtn = new Thumb
         {
             Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
@@ -1686,7 +2256,15 @@ public partial class MainWindow : Window
 
         bool dragging = false;
         Point last = default;
-        border.MouseLeftButtonDown += (_, e) => { dragging = true; last = e.GetPosition(GeometryOverlayCanvas); border.CaptureMouse(); e.Handled = true; };
+        border.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src && (IsDescendantOf(src, closeBtn) || IsDescendantOf(src, rotBtn)))
+                return;
+            dragging = true;
+            last = e.GetPosition(GeometryOverlayCanvas);
+            border.CaptureMouse();
+            e.Handled = true;
+        };
         border.MouseMove += (_, e) =>
         {
             if (!dragging) return;
@@ -1742,6 +2320,13 @@ public partial class MainWindow : Window
         pivot.MouseLeftButtonUp += (_, _) => { dragging = false; pivot.ReleaseMouseCapture(); };
         root.Children.Add(pivot);
 
+        var bottomBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+
         var drawBtn = new Button
         {
             Content = $"Draw Circle (r={(int)_compassRadius})",
@@ -1751,8 +2336,6 @@ public partial class MainWindow : Window
             BorderThickness = new Thickness(1),
             Padding = new Thickness(10, 4, 10, 4),
             FontSize = 11,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
             Cursor = Cursors.Hand
         };
         drawBtn.Click += (_, _) =>
@@ -1771,7 +2354,12 @@ public partial class MainWindow : Window
             CurrentPage.RecordCommand(new ShapeAddedCommand(sh));
             RebuildShapesAndImages();
         };
-        root.Children.Add(drawBtn);
+        bottomBar.Children.Add(drawBtn);
+
+        var closeBtn = CreateKitCloseButton("Hide Compass", ToggleCompass);
+        closeBtn.Margin = new Thickness(6, 0, 0, 0);
+        bottomBar.Children.Add(closeBtn);
+        root.Children.Add(bottomBar);
 
         var radiusThumb = new Thumb
         {
@@ -1794,6 +2382,140 @@ public partial class MainWindow : Window
         Canvas.SetLeft(root, _compassX);
         Canvas.SetTop(root, _compassY);
         return root;
+    }
+
+    private Border CreateAxesVisual()
+    {
+        var grid = new Grid { Width = _axesSize, Height = _axesSize };
+        var axesCanvas = new Canvas { Width = _axesSize, Height = _axesSize, IsHitTestVisible = false };
+
+        void RedrawAxes(double size)
+        {
+            axesCanvas.Width = size;
+            axesCanvas.Height = size;
+            axesCanvas.Children.Clear();
+
+            double pad = 22;
+            double mid = size / 2.0;
+            var axisBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240));
+            var tickBrush = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+
+            // X and Y main lines
+            axesCanvas.Children.Add(new Line { X1 = pad, Y1 = mid, X2 = size - pad, Y2 = mid, Stroke = axisBrush, StrokeThickness = 2.0 });
+            axesCanvas.Children.Add(new Line { X1 = mid, Y1 = pad, X2 = mid, Y2 = size - pad, Stroke = axisBrush, StrokeThickness = 2.0 });
+
+            // Arrowheads (+X, -X, +Y, -Y)
+            void AddHead(double x1, double y1, double x2, double y2)
+            {
+                double ang = Math.Atan2(y2 - y1, x2 - x1);
+                const double len = 9;
+                const double spread = 0.48;
+                axesCanvas.Children.Add(new Line { X1 = x2, Y1 = y2, X2 = x2 - len * Math.Cos(ang - spread), Y2 = y2 - len * Math.Sin(ang - spread), Stroke = axisBrush, StrokeThickness = 2.0 });
+                axesCanvas.Children.Add(new Line { X1 = x2, Y1 = y2, X2 = x2 - len * Math.Cos(ang + spread), Y2 = y2 - len * Math.Sin(ang + spread), Stroke = axisBrush, StrokeThickness = 2.0 });
+            }
+            AddHead(pad, mid, size - pad, mid);
+            AddHead(size - pad, mid, pad, mid);
+            AddHead(mid, size - pad, mid, pad);
+            AddHead(mid, pad, mid, size - pad);
+
+            // Tick marks every 30px from origin
+            for (double d = 30; d < mid - pad - 12; d += 30)
+            {
+                axesCanvas.Children.Add(new Line { X1 = mid + d, Y1 = mid - 4, X2 = mid + d, Y2 = mid + 4, Stroke = tickBrush, StrokeThickness = 1.2 });
+                axesCanvas.Children.Add(new Line { X1 = mid - d, Y1 = mid - 4, X2 = mid - d, Y2 = mid + 4, Stroke = tickBrush, StrokeThickness = 1.2 });
+                axesCanvas.Children.Add(new Line { X1 = mid - 4, Y1 = mid + d, X2 = mid + 4, Y2 = mid + d, Stroke = tickBrush, StrokeThickness = 1.2 });
+                axesCanvas.Children.Add(new Line { X1 = mid - 4, Y1 = mid - d, X2 = mid + 4, Y2 = mid - d, Stroke = tickBrush, StrokeThickness = 1.2 });
+            }
+
+            var lblX = new TextBlock { Text = "X", Foreground = axisBrush, FontSize = 12, FontWeight = FontWeights.Bold };
+            Canvas.SetLeft(lblX, size - pad - 4);
+            Canvas.SetTop(lblX, mid + 6);
+            axesCanvas.Children.Add(lblX);
+
+            var lblY = new TextBlock { Text = "Y", Foreground = axisBrush, FontSize = 12, FontWeight = FontWeights.Bold };
+            Canvas.SetLeft(lblY, mid + 8);
+            Canvas.SetTop(lblY, pad - 4);
+            axesCanvas.Children.Add(lblY);
+
+            var lblO = new TextBlock { Text = "O", Foreground = tickBrush, FontSize = 11, FontWeight = FontWeights.SemiBold };
+            Canvas.SetLeft(lblO, mid + 5);
+            Canvas.SetTop(lblO, mid + 4);
+            axesCanvas.Children.Add(lblO);
+        }
+
+        RedrawAxes(_axesSize);
+        grid.Children.Add(axesCanvas);
+
+        var closeBtn = CreateKitCloseButton("Hide Coordinate Axes", ToggleAxes);
+        closeBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        closeBtn.VerticalAlignment = VerticalAlignment.Top;
+        closeBtn.Margin = new Thickness(0, 8, 8, 0);
+        grid.Children.Add(closeBtn);
+
+        var resizeThumb = new Thumb
+        {
+            Width = 20, Height = 20,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 6, 6),
+            Cursor = Cursors.SizeNWSE,
+            ToolTip = "Drag to resize axes"
+        };
+        var thumbBorder = new FrameworkElementFactory(typeof(Border));
+        thumbBorder.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(77, 139, 255)));
+        thumbBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
+        thumbBorder.SetValue(Border.BorderBrushProperty, Brushes.White);
+        thumbBorder.SetValue(Border.BorderThicknessProperty, new Thickness(1.2));
+        resizeThumb.Template = new ControlTemplate(typeof(Thumb)) { VisualTree = thumbBorder };
+        grid.Children.Add(resizeThumb);
+
+        var border = new Border
+        {
+            Width = _axesSize, Height = _axesSize,
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Color.FromArgb(145, 22, 26, 34)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(190, 77, 139, 255)),
+            BorderThickness = new Thickness(1.5),
+            Cursor = Cursors.SizeAll,
+            Child = grid
+        };
+        Canvas.SetLeft(border, _axesX);
+        Canvas.SetTop(border, _axesY);
+
+        resizeThumb.DragDelta += (_, e) =>
+        {
+            double delta = Math.Abs(e.HorizontalChange) >= Math.Abs(e.VerticalChange) ? e.HorizontalChange : e.VerticalChange;
+            _axesSize = Math.Clamp(_axesSize + delta, 200, 720);
+            border.Width = _axesSize;
+            border.Height = _axesSize;
+            grid.Width = _axesSize;
+            grid.Height = _axesSize;
+            RedrawAxes(_axesSize);
+        };
+
+        bool dragging = false;
+        Point last = default;
+        border.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src && (IsDescendantOf(src, closeBtn) || IsDescendantOf(src, resizeThumb)))
+                return;
+            dragging = true;
+            last = e.GetPosition(GeometryOverlayCanvas);
+            border.CaptureMouse();
+            e.Handled = true;
+        };
+        border.MouseMove += (_, e) =>
+        {
+            if (!dragging) return;
+            var cur = e.GetPosition(GeometryOverlayCanvas);
+            _axesX += cur.X - last.X;
+            _axesY += cur.Y - last.Y;
+            Canvas.SetLeft(border, _axesX);
+            Canvas.SetTop(border, _axesY);
+            last = cur;
+        };
+        border.MouseLeftButtonUp += (_, _) => { dragging = false; border.ReleaseMouseCapture(); };
+        return border;
     }
 
     #endregion
@@ -1829,7 +2551,14 @@ public partial class MainWindow : Window
         BoardTransform.Matrix = _boardMatrix;
         if (BackgroundLayer.Background is DrawingBrush db)
             db.Transform = new MatrixTransform(_boardMatrix);
-        PostToHud(new { type = "sync-state", zoomScale = _boardMatrix.M11 });
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        PostToHud(new
+        {
+            type = "sync-state",
+            zoomScale = _boardMatrix.M11,
+            lassoVisible = sel.Count > 0,
+            lassoBounds = sel.Count > 0 ? GetSelectionScreenBounds() : null
+        });
     }
 
     private static bool IsDescendantOf(DependencyObject? source, DependencyObject ancestor)
@@ -1855,6 +2584,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        DeselectAllKitElements();
+
         // Restore active editing mode when using a real mouse after touch-lock or palm-eraser
         if (e.StylusDevice == null && !_isPinching && !_isPalmErasing && BoardInkCanvas.EditingMode != _savedInkMode)
         {
@@ -1873,6 +2604,18 @@ public partial class MainWindow : Window
         }
 
         if (e.LeftButton != MouseButtonState.Pressed) return;
+
+        if (_currentTool == ToolType.Snip)
+        {
+            ClearSnipSelection();
+            _isSnipping = true;
+            _snipStartPt = e.GetPosition(BoardViewport);
+            _snipEndPt = _snipStartPt;
+            DrawSnipMarquee(_snipStartPt, _snipEndPt);
+            BoardViewport.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
 
         if (_currentTool is ToolType.LaserRed or ToolType.LaserBlue)
         {
@@ -1927,6 +2670,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_isSnipping)
+        {
+            _snipEndPt = e.GetPosition(BoardViewport);
+            DrawSnipMarquee(_snipStartPt, _snipEndPt);
+            e.Handled = true;
+            return;
+        }
+
         if (_isLasering)
         {
             _laserPoints.Add((e.GetPosition(LaserCanvas), DateTime.UtcNow));
@@ -1943,6 +2694,16 @@ public partial class MainWindow : Window
         {
             _isPanning = false;
             BoardViewport.ReleaseMouseCapture();
+            e.Handled = true;
+            return;
+        }
+
+        if (_isSnipping)
+        {
+            _isSnipping = false;
+            _snipEndPt = e.GetPosition(BoardViewport);
+            BoardViewport.ReleaseMouseCapture();
+            FinishSnipCapture(_snipStartPt, _snipEndPt);
             e.Handled = true;
             return;
         }
@@ -1973,6 +2734,8 @@ public partial class MainWindow : Window
         {
             return;
         }
+
+        DeselectAllKitElements();
 
         var tp = e.GetTouchPoint(BoardViewport);
         bool isWidePalm = tp.Bounds.Width > 32 || tp.Bounds.Height > 32;
@@ -2009,6 +2772,16 @@ public partial class MainWindow : Window
             _initialPinchMatrix = _boardMatrix;
             e.Handled = true;
         }
+        else if (_currentTool == ToolType.Snip && _activeTouches.Count == 1 && !_stylusActive)
+        {
+            ClearSnipSelection();
+            _isSnipping = true;
+            _snipTouchId = e.TouchDevice.Id;
+            _snipStartPt = tp.Position;
+            _snipEndPt = tp.Position;
+            DrawSnipMarquee(_snipStartPt, _snipEndPt);
+            e.Handled = true;
+        }
         else if (_currentTool == ToolType.Hand && _activeTouches.Count == 1 && !_stylusActive)
         {
             _panTouchId = e.TouchDevice.Id;
@@ -2041,6 +2814,12 @@ public partial class MainWindow : Window
             ApplyBoardTransform();
             e.Handled = true;
         }
+        else if (_isSnipping && _snipTouchId == e.TouchDevice.Id && _activeTouches.Count == 1)
+        {
+            _snipEndPt = curPos;
+            DrawSnipMarquee(_snipStartPt, _snipEndPt);
+            e.Handled = true;
+        }
         else if (_panTouchId == e.TouchDevice.Id && _currentTool == ToolType.Hand && _activeTouches.Count == 1)
         {
             var delta = curPos - _lastPanPoint;
@@ -2054,6 +2833,13 @@ public partial class MainWindow : Window
     private void BoardViewport_PreviewTouchUp(object sender, TouchEventArgs e)
     {
         _activeTouches.Remove(e.TouchDevice.Id);
+        if (_isSnipping && _snipTouchId == e.TouchDevice.Id)
+        {
+            _isSnipping = false;
+            _snipTouchId = null;
+            FinishSnipCapture(_snipStartPt, _snipEndPt);
+            e.Handled = true;
+        }
         if (_panTouchId == e.TouchDevice.Id)
         {
             _panTouchId = null;
@@ -2084,6 +2870,28 @@ public partial class MainWindow : Window
             if (e.Key == Key.Z) { UndoAction(); e.Handled = true; }
             else if (e.Key == Key.Y) { RedoAction(); e.Handled = true; }
             else if (e.Key == Key.D0 || e.Key == Key.NumPad0) { ResetZoomTo100(); e.Handled = true; }
+        }
+        else if (e.Key == Key.Delete || e.Key == Key.Back)
+        {
+            if (BoardInkCanvas.GetSelectedStrokes().Count > 0)
+            {
+                DeleteSelectedStrokes();
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (_pendingSnipPngBytes != null || _isSnipping)
+            {
+                ClearSnipSelection();
+                e.Handled = true;
+            }
+            else if (BoardInkCanvas.GetSelectedStrokes().Count > 0)
+            {
+                BoardInkCanvas.Select(new StrokeCollection());
+                SyncLassoHudState();
+                e.Handled = true;
+            }
         }
         else if (e.Key == Key.Left && _currentPageIndex > 0) { LoadPage(_currentPageIndex - 1); e.Handled = true; }
         else if (e.Key == Key.Right && _currentPageIndex < _pages.Count - 1) { LoadPage(_currentPageIndex + 1); e.Handled = true; }
@@ -2196,25 +3004,41 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
 
+        await OpenPptFileAsync(dlg.FileName);
+    }
+
+    private async Task OpenPptFileAsync(string pptPath)
+    {
         try
         {
-            SendToastToHud("Opening PowerPoint...", 8000);
-            var res = await PptImportService.ImportAsync(dlg.FileName);
+            SendToastToHud("Importing presentation...", 15000);
+            var progress = new Progress<string>(status =>
+            {
+                Dispatcher.Invoke(() => SendToastToHud(status, 15000));
+            });
+
+            var res = await PptImportService.ImportAsync(pptPath, progress);
             if (!string.IsNullOrEmpty(res.ConvertedPdfPath) && File.Exists(res.ConvertedPdfPath))
             {
                 await OpenPdfLazilyAsync(res.ConvertedPdfPath);
+                SendToastToHud($"Imported presentation via {res.EngineUsed}", 2600);
             }
             else if (res.NativeSlides.Count > 0)
             {
                 InsertImportedPages(res.NativeSlides);
-                SendToastToHud($"Imported {res.NativeSlides.Count} slides");
+                SendToastToHud($"Imported {res.NativeSlides.Count} slides ({res.EngineUsed})", 2600);
             }
-            CboardProjectService.AddRecentFile(dlg.FileName, "ppt");
+            else
+            {
+                throw new InvalidOperationException("No slides could be extracted from the presentation.");
+            }
+            CboardProjectService.AddRecentFile(pptPath, "ppt");
             SyncHudState();
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"PowerPoint import failed:\n{ex.Message}", "Import", MessageBoxButton.OK, MessageBoxImage.Error);
+            SendToastToHud($"PPT import failed: {ex.Message}", 4500);
+            MessageBox.Show(this, $"PowerPoint import failed:\n{ex.Message}", "Import Presentation", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -2265,6 +3089,19 @@ public partial class MainWindow : Window
         {
             await OpenPdfLazilyAsync(path);
         }
+        else if (ext is ".ppt" or ".pptx")
+        {
+            await OpenPptFileAsync(path);
+        }
+        else if (ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp")
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(path);
+            var bmp = BytesToBitmapImage(bytes);
+            double maxW = 720;
+            double scale = bmp.PixelWidth > maxW ? maxW / bmp.PixelWidth : 1.0;
+            PlaceImageBytesCentered(bytes, bmp.PixelWidth * scale, bmp.PixelHeight * scale);
+            SendToastToHud("Image added to board");
+        }
     }
 
     private async Task OpenPdfLazilyAsync(string pdfPath)
@@ -2306,12 +3143,14 @@ public partial class MainWindow : Window
         {
             _pages.Clear();
             _pages.AddRange(newPages);
+            ResetZoomTo100();
             LoadPage(0);
         }
         else
         {
             int insertAt = _currentPageIndex + 1;
             _pages.InsertRange(insertAt, newPages);
+            ResetZoomTo100();
             LoadPage(insertAt);
         }
     }
@@ -2363,44 +3202,103 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task<string?> RunWebViewTesseractFallbackAsync(string pngDataUrl, string langCode)
+    {
+        if (!_hudReady || HudWebView.CoreWebView2 == null) return null;
+
+        string reqId = Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingOcrRequests[reqId] = tcs;
+
+        PostToHud(new
+        {
+            type = "run-tesseract-ocr",
+            requestId = reqId,
+            imageDataUrl = pngDataUrl,
+            lang = langCode
+        });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using (cts.Token.Register(() => tcs.TrySetResult(null)))
+        {
+            try
+            {
+                return await tcs.Task;
+            }
+            finally
+            {
+                _pendingOcrRequests.TryRemove(reqId, out _);
+            }
+        }
+    }
+
     private async Task ConvertSelectedOrAllStrokesToTextAsync()
     {
-        var targetStrokes = BoardInkCanvas.GetSelectedStrokes().Count > 0
-            ? BoardInkCanvas.GetSelectedStrokes().ToList()
-            : CurrentPage.Strokes.ToList();
+        var selected = BoardInkCanvas.GetSelectedStrokes();
+        List<Stroke> targetStrokes;
+        if (selected.Count > 0)
+        {
+            targetStrokes = selected.ToList();
+        }
+        else
+        {
+            var recentActive = _recentSmartInkStrokes.Where(s => CurrentPage.Strokes.Contains(s)).ToList();
+            targetStrokes = recentActive.Count > 0 ? recentActive : CurrentPage.Strokes.ToList();
+        }
 
-        if (targetStrokes.Count == 0) return;
+        if (targetStrokes.Count == 0)
+        {
+            SendToastToHud("Write or select ink first", 1800);
+            return;
+        }
 
-        SendToastToHud("Recognizing handwriting offline...", 5000);
+        SendToastToHud("Recognizing handwriting offline...", 6000);
         try
         {
-            var result = await _smartInkService.RecognizeStrokesAsync(targetStrokes);
+            var result = await _smartInkService.RecognizeStrokesWithFallbackAsync(
+                targetStrokes,
+                RunWebViewTesseractFallbackAsync);
+
             if (result == null || string.IsNullOrWhiteSpace(result.Text))
             {
-                SendToastToHud("No handwriting detected", 2000);
+                SendToastToHud("No handwriting detected", 2200);
                 return;
             }
 
             Color textColor = targetStrokes[0].DrawingAttributes.Color;
+            if (textColor.A < 200)
+                textColor = Color.FromRgb(textColor.R, textColor.G, textColor.B);
+
             var textData = new BoardTextData
             {
                 Text = result.Text,
-                X = Math.Max(20, result.Bounds.X),
-                Y = Math.Max(20, result.Bounds.Y),
-                Width = Math.Max(260, result.Bounds.Width + 60),
-                Height = Math.Max(75, result.Bounds.Height + 36),
-                FontSize = Math.Clamp(result.Bounds.Height * 0.48, 22, 54),
+                X = Math.Max(16, result.Bounds.X),
+                Y = Math.Max(16, result.Bounds.Y),
+                Width = Math.Max(220, result.Bounds.Width + 48),
+                Height = Math.Max(68, result.Bounds.Height + 28),
+                FontSize = Math.Clamp(result.Bounds.Height * 0.44, 22, 52),
                 Color = textColor
             };
 
             var cmd = new SmartInkConvertCommand(targetStrokes, textData);
             _suppressStrokeEvents = true;
+            if (selected.Count > 0)
+                BoardInkCanvas.Select(new StrokeCollection());
             cmd.Redo(CurrentPage);
             _suppressStrokeEvents = false;
             CurrentPage.RecordCommand(cmd);
 
-            AddTextControlToCanvas(textData, focus: false);
-            PostToHud(new { type = "sync-state", smartInkLast = result.Text, smartChipVisible = false });
+            foreach (var s in targetStrokes)
+                _recentSmartInkStrokes.Remove(s);
+
+            AddTextControlToCanvas(textData, focus: true);
+            PostToHud(new
+            {
+                type = "sync-state",
+                smartInkLast = result.Text,
+                smartChipVisible = false,
+                lassoVisible = false
+            });
             SendToastToHud("Handwriting converted to text", 1600);
         }
         catch (Exception ex)

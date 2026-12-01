@@ -20,8 +20,10 @@ export class SlideDrawer {
     onBackgroundChange,
     onThemeToggle,
     onPalmToggle,
+    onLanguageChange,
     onSelectPage,
     onDeletePage,
+    onDuplicatePage,
     onClearPage,
     onNewBoard,
     onBeforeOpen,
@@ -37,6 +39,8 @@ export class SlideDrawer {
 
     this.onSelectPage = onSelectPage;
     this.onDeletePage = onDeletePage;
+    this.onDuplicatePage = onDuplicatePage;
+    this.onLanguageChange = onLanguageChange;
     this.onBeforeOpen = onBeforeOpen;
     this.onRequestThumbnail = onRequestThumbnail;
     this.onOpenRecent = onOpenRecent;
@@ -104,8 +108,11 @@ export class SlideDrawer {
 
     // Language selector
     this.selectLang.addEventListener('change', (e) => {
-      applyLanguage(e.target.value);
+      const lang = e.target.value;
+      applyLanguage(lang);
       this._refreshDynamicLabels();
+      this.renderRecentFiles();
+      this.onLanguageChange?.(lang);
     });
 
     // Collapsible Open Recent list
@@ -229,6 +236,130 @@ export class SlideDrawer {
     else this.open();
   }
 
+  _createPageCard({ idx, title, typeTag = '', thumbnail = null, isActive = false, canDelete = true }) {
+    const card = document.createElement('div');
+    card.className = `thumb-card thumbnail-card${isActive ? ' active' : ''}`;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', title);
+    card.dataset.pageIdx = String(idx);
+
+    if (thumbnail) {
+      const img = document.createElement('img');
+      img.src = thumbnail;
+      img.alt = title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      card.appendChild(img);
+    }
+
+    const topRow = document.createElement('div');
+    topRow.className = 'thumb-top-row';
+
+    const badge = document.createElement('span');
+    badge.className = 'thumb-badge';
+    badge.textContent = String(idx + 1);
+    topRow.appendChild(badge);
+
+    const actions = document.createElement('div');
+    actions.className = 'thumb-actions';
+
+    const dup = document.createElement('button');
+    dup.type = 'button';
+    dup.className = 'thumb-action-btn thumb-duplicate';
+    dup.setAttribute('aria-label', t('duplicatePage'));
+    dup.title = t('duplicatePage');
+    dup.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    dup.addEventListener('pointerdown', (e) => e.stopPropagation());
+    dup.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onDuplicatePage?.(idx);
+    });
+    actions.appendChild(dup);
+
+    if (canDelete) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'thumb-action-btn thumb-delete';
+      del.setAttribute('aria-label', t('deletePage'));
+      del.title = t('deletePage');
+      del.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
+      del.addEventListener('pointerdown', (e) => e.stopPropagation());
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onDeletePage?.(idx);
+      });
+      actions.appendChild(del);
+    }
+
+    topRow.appendChild(actions);
+    card.appendChild(topRow);
+
+    const footer = document.createElement('div');
+    footer.className = 'thumb-footer';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'thumb-title';
+    titleEl.textContent = title;
+    footer.appendChild(titleEl);
+
+    if (typeTag) {
+      const typeEl = document.createElement('span');
+      typeEl.className = 'thumb-type';
+      typeEl.textContent = typeTag;
+      footer.appendChild(typeEl);
+    }
+
+    card.appendChild(footer);
+
+    const selectCard = () => {
+      this.onSelectPage?.(idx);
+      this.close(); // Auto-hide drawer when tapping a slide
+    };
+    card.addEventListener('click', selectCard);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectCard();
+      }
+    });
+
+    return card;
+  }
+
+  renderNativePages(nativePages, currentIndex) {
+    this._renderVersion += 1;
+    this._thumbObserver?.disconnect();
+    this._thumbQueue = [];
+    this.thumbList.innerHTML = '';
+
+    const fragment = document.createDocumentFragment();
+    let activeCardEl = null;
+
+    nativePages.forEach((p, idx) => {
+      const typeTag = p.type === 'pdf' ? 'PDF' : p.type === 'image' ? 'IMG' : '';
+      const title = p.label || `Page ${idx + 1}`;
+      const isActive = idx === currentIndex;
+      const card = this._createPageCard({
+        idx,
+        title,
+        typeTag,
+        thumbnail: p.thumbnail || null,
+        isActive,
+        canDelete: nativePages.length > 1,
+      });
+      if (isActive) activeCardEl = card;
+      fragment.appendChild(card);
+    });
+
+    this.thumbList.appendChild(fragment);
+    if (activeCardEl) {
+      activeCardEl.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   renderThumbnails(pages, currentIndex) {
     this._renderVersion += 1;
     const version = this._renderVersion;
@@ -241,65 +372,28 @@ export class SlideDrawer {
 
     const pendingCards = [];
     pages.forEach((page, idx) => {
-      const card = document.createElement('div');
-      card.className = `thumb-card thumbnail-card${idx === currentIndex ? ' active' : ''}`;
-      card.tabIndex = 0;
-      card.setAttribute('role', 'button');
-      card.setAttribute('aria-label', `Page ${idx + 1}`);
-      card.dataset.pageIdx = String(idx);
+      const title = page.type === 'pdf'
+        ? `Slide ${page.pdfPageNum || idx + 1}`
+        : page.type === 'image'
+          ? `Image ${idx + 1}`
+          : `Page ${idx + 1}`;
+      const typeTag = page.type === 'pdf' ? 'PDF' : page.type === 'image' ? 'IMG' : '';
+      const isActive = idx === currentIndex;
 
-      if (idx === currentIndex) activeCardEl = card;
-
-      if (page.thumbnail) {
-        const img = document.createElement('img');
-        img.src = page.thumbnail;
-        img.alt = `Page ${idx + 1}`;
-        img.loading = 'lazy';
-        img.decoding = 'async';
-        card.appendChild(img);
-      } else {
-        card.style.background = page.background === 'blackboard' ? '#14362b' : '#ffffff';
-        if (this.onRequestThumbnail) {
-          pendingCards.push({ card, page, idx });
-        }
-      }
-
-      const badge = document.createElement('span');
-      badge.className = 'thumb-badge';
-      badge.textContent = String(idx + 1);
-      if (page.type === 'pdf') {
-        const typeTag = document.createElement('span');
-        typeTag.className = 'thumb-type';
-        typeTag.textContent = 'PDF';
-        badge.appendChild(typeTag);
-      }
-      card.appendChild(badge);
-
-      if (pages.length > 1) {
-        const del = document.createElement('button');
-        del.className = 'thumb-delete';
-        del.setAttribute('aria-label', 'Delete Page');
-        del.title = 'Delete Page';
-        del.innerHTML =
-          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
-        del.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.onDeletePage?.(idx);
-        });
-        card.appendChild(del);
-      }
-
-      const selectCard = () => {
-        this.onSelectPage?.(idx);
-        this.close(); // Auto-hide drawer when tapping a slide
-      };
-      card.addEventListener('click', selectCard);
-      card.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          selectCard();
-        }
+      const card = this._createPageCard({
+        idx,
+        title,
+        typeTag,
+        thumbnail: page.thumbnail || null,
+        isActive,
+        canDelete: pages.length > 1,
       });
+
+      if (isActive) activeCardEl = card;
+
+      if (!page.thumbnail && this.onRequestThumbnail) {
+        pendingCards.push({ card, page, idx });
+      }
 
       fragment.appendChild(card);
     });

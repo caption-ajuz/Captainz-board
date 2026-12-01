@@ -25,12 +25,32 @@
       <div id="geometry-layer" class="geometry-layer"></div>
     </div>
 
-    <!-- Lasso Action Floating Pill (appears right after a lasso snip) -->
+    <!-- Lasso Action Floating Pill (appears near selection) -->
     <div id="lasso-actions" class="glass-pill lasso-actions hidden">
-      <button id="btn-lasso-move" class="pill-btn" data-i18n="lassoPasteHere">Paste Here</button>
-      <button id="btn-lasso-to-text" class="pill-btn" data-i18n="lassoToText">To Text</button>
-      <button id="btn-lasso-new-page" class="pill-btn accent" data-i18n="lassoNewPage">Snip to New Page</button>
-      <button id="btn-lasso-cancel" class="pill-btn danger" data-i18n="cancel">Cancel</button>
+      <button id="btn-lasso-move" class="pill-btn" data-i18n="lassoMoveResize" title="Drag selection box to move, handles to resize">Move / Resize</button>
+      <button id="btn-lasso-duplicate" class="pill-btn" data-i18n="lassoDuplicate">Duplicate</button>
+      <button id="btn-lasso-color-toggle" class="pill-btn" data-i18n="lassoColor">Color</button>
+      <div id="lasso-color-popover" class="lasso-color-popover hidden">
+        <button type="button" class="lasso-color-dot" data-lasso-color="#111827" style="background:#111827" title="Black"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#ffffff" style="background:#ffffff" title="White"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#ef4444" style="background:#ef4444" title="Red"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#2563eb" style="background:#2563eb" title="Blue"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#10b981" style="background:#10b981" title="Green"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#f59e0b" style="background:#f59e0b" title="Amber"></button>
+        <button type="button" class="lasso-color-dot" data-lasso-color="#8b5cf6" style="background:#8b5cf6" title="Violet"></button>
+      </div>
+      <button id="btn-lasso-to-text" class="pill-btn accent" data-i18n="lassoToText">To Text</button>
+      <button id="btn-lasso-new-page" class="pill-btn" data-i18n="lassoNewPage">Snip to New Page</button>
+      <button id="btn-lasso-delete" class="pill-btn danger" data-i18n="lassoDelete">Delete</button>
+      <button id="btn-lasso-cancel" class="pill-btn" data-i18n="cancel">Cancel</button>
+    </div>
+
+    <!-- Snip / Capture Region Floating Pill -->
+    <div id="snip-actions" class="glass-pill snip-actions hidden">
+      <button id="btn-snip-insert" class="pill-btn accent" data-i18n="snipInsert">Insert Image</button>
+      <button id="btn-snip-copy" class="pill-btn" data-i18n="snipCopy">Copy</button>
+      <button id="btn-snip-save" class="pill-btn" data-i18n="snipSave">Save PNG</button>
+      <button id="btn-snip-cancel" class="pill-btn danger" data-i18n="cancel">Cancel</button>
     </div>
 
     <!-- Floating Smart Ink Convert-to-Text Chip -->
@@ -41,7 +61,7 @@
   </main>
 
   <!-- Menu Toggle -->
-  <button id="btn-hamburger" class="glass-icon-btn hamburger-btn" aria-label="Menu" title="Menu (M)">
+  <button id="btn-hamburger" class="glass-icon-btn hamburger-btn" aria-label="Menu" title="Menu (M)" data-i18n-title="titleMenu">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
       <line x1="4" y1="6.5" x2="20" y2="6.5" />
       <line x1="4" y1="12" x2="20" y2="12" />
@@ -155,7 +175,7 @@
 
   <!-- Previous Page (<) -->
   <div id="nav-prev-dock" class="draggable-dock nav-prev-dock" data-drag-id="nav-prev">
-    <button id="btn-prev-page" class="glass-nav-btn" aria-label="Previous Page" title="Previous Page">
+    <button id="btn-prev-page" class="glass-nav-btn" aria-label="Previous Page" title="Previous Page" data-i18n-title="titlePrevPage">
       <svg class="nav-arrow-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="15 18 9 12 15 6" />
       </svg>
@@ -166,12 +186,12 @@
   <div id="nav-next-dock" class="draggable-dock nav-next-dock" data-drag-id="nav-next">
     <div class="glass-nav-cluster">
       <span id="page-indicator" class="page-indicator" title="Drag to reposition">1 / 1</span>
-      <button id="btn-next-page" class="glass-nav-btn" aria-label="Next Page" title="Next Page">
+      <button id="btn-next-page" class="glass-nav-btn" aria-label="Next Page" title="Next Page" data-i18n-title="titleNextPage">
         <svg class="nav-arrow-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="9 18 15 12 9 6" />
         </svg>
       </button>
-      <button id="btn-add-blank" class="glass-nav-btn accent-add" aria-label="Insert Blank Page" title="Insert Blank Page After Current (+)">
+      <button id="btn-add-blank" class="glass-nav-btn accent-add" aria-label="Insert Blank Page" title="Insert Blank Page After Current (+)" data-i18n-title="titleAddPage">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
           <line x1="12" y1="5" x2="12" y2="19" />
           <line x1="5" y1="12" x2="19" y2="12" />
@@ -271,8 +291,8 @@
           </button>
         </div>
 
-        <!-- Compact Horizontal Utility Strip (Stroke, Pixel, Lasers, Lasso, Pan) -->
-        <div class="tool-row-6" role="group" aria-label="Utility Tools">
+        <!-- Compact Horizontal Utility Strip (Stroke, Pixel, Lasers, Lasso, Snip, Pan) -->
+        <div class="tool-row-6 tool-row-7" role="group" aria-label="Utility Tools">
           <button class="tool-btn compact" data-tool="eraser-stroke" title="Stroke Eraser (tap stroke)" aria-label="Stroke Eraser">
             <span class="tool-ico">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -295,11 +315,19 @@
           <button class="tool-btn compact" data-tool="laser-blue" title="Blue Laser Pointer" aria-label="Blue Laser">
             <span class="tool-ico"><span class="laser-dot blue"></span></span>
           </button>
-          <button class="tool-btn compact" data-tool="lasso" title="Lasso Snip &amp; To Text" aria-label="Lasso">
+          <button class="tool-btn compact" data-tool="lasso" title="Lasso Select &amp; Actions" aria-label="Lasso">
             <span class="tool-ico">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                 <ellipse cx="12" cy="10" rx="8" ry="5.5" stroke-dasharray="3.5 2.5" />
                 <path d="M9 15.5c0 2.5 2 4 4.5 4" />
+              </svg>
+            </span>
+          </button>
+          <button class="tool-btn compact" data-tool="snip" title="Snip / Capture Region" aria-label="Snip Region">
+            <span class="tool-ico">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+                <path d="M18 22V8a2 2 0 0 0-2-2H2" />
               </svg>
             </span>
           </button>
@@ -393,13 +421,13 @@
 
         <!-- Clean Minimal Bottom Action Bar -->
         <div class="panel-footer-actions">
-          <button id="btn-undo" class="mini-action-btn" title="Undo (Ctrl+Z, 2-Finger Tap)" aria-label="Undo">
+          <button id="btn-undo" class="mini-action-btn" title="Undo (Ctrl+Z, 2-Finger Tap)" data-i18n-title="undo" aria-label="Undo">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 14L4 9l5-5" />
               <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11" />
             </svg>
           </button>
-          <button id="btn-redo" class="mini-action-btn" title="Redo (Ctrl+Y, 3-Finger Tap)" aria-label="Redo">
+          <button id="btn-redo" class="mini-action-btn" title="Redo (Ctrl+Y, 3-Finger Tap)" data-i18n-title="redo" aria-label="Redo">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M15 14l5-5-5-5" />
               <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13" />
@@ -436,6 +464,7 @@
         <div class="kit-subpane" data-kit-pane="geometry">
           <div class="kit-grid-2">
             <button class="kit-card-btn" data-geo="ruler">
+              <span class="kit-active-check" aria-hidden="true">✓</span>
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2" y="8" width="20" height="8" rx="1.5" />
                 <line x1="6" y1="8" x2="6" y2="12" />
@@ -446,6 +475,7 @@
               <span data-i18n="geoRuler">Ruler</span>
             </button>
             <button class="kit-card-btn" data-geo="protractor">
+              <span class="kit-active-check" aria-hidden="true">✓</span>
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 17a9 9 0 0 1 18 0Z" />
                 <line x1="12" y1="17" x2="17" y2="11" />
@@ -453,6 +483,7 @@
               <span data-i18n="geoProtractor">Protractor</span>
             </button>
             <button class="kit-card-btn" data-geo="compass">
+              <span class="kit-active-check" aria-hidden="true">✓</span>
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="5" r="2" />
                 <path d="M10.5 7L5 20" />
@@ -461,7 +492,8 @@
               </svg>
               <span data-i18n="geoCompass">Compass</span>
             </button>
-            <button class="kit-card-btn" id="btn-place-axes">
+            <button class="kit-card-btn" id="btn-place-axes" data-geo="axes">
+              <span class="kit-active-check" aria-hidden="true">✓</span>
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="12" y1="3" x2="12" y2="21" />
                 <line x1="3" y1="12" x2="21" y2="12" />

@@ -256,16 +256,14 @@ export class FloatingOrb {
       });
     });
 
-    // Geometry Kit actions
+    // Geometry Kit actions (Ruler, Protractor, Compass, Axes — all toggle ON/OFF)
     this.panel.querySelectorAll('[data-geo]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const active = onGeometryToggle?.(btn.dataset.geo);
-        btn.classList.toggle('active', Boolean(active));
+        if (typeof active === 'boolean') {
+          btn.classList.toggle('active', active);
+        }
       });
-    });
-    document.getElementById('btn-place-axes')?.addEventListener('click', () => {
-      onPlaceAxes?.();
-      this.close();
     });
     document.getElementById('btn-open-periodic')?.addEventListener('click', () => {
       this.close();
@@ -639,7 +637,16 @@ export class FloatingOrb {
     this.lockBadge?.classList.toggle('hidden', !this.touchLocked);
   }
 
+  refreshDynamicLabels() {
+    this.setTouchLocked(this.touchLocked);
+    this.refreshOcrPacksUI();
+    if (this._lastZoomDisplay) {
+      this.setZoomDisplay(this._lastZoomDisplay);
+    }
+  }
+
   setZoomDisplay({ mode = 'fit-page', isPortrait = false, scale = 1 } = {}) {
+    this._lastZoomDisplay = { mode, isPortrait, scale };
     if (!this.btnResetZoom) return;
     const pct = `${Math.round(scale * 100)}%`;
     const targetEl = this.zoomReadoutText || this.btnResetZoom;

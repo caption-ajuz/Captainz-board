@@ -97,7 +97,14 @@ export const TRANSLATIONS = {
     toastTouchLocked: 'Stylus-only mode ON (finger drawing locked)',
     toastTouchUnlocked: 'Touch drawing enabled',
     lassoPasteHere: 'Paste Here',
+    lassoMoveResize: 'Move / Resize',
+    lassoDuplicate: 'Duplicate',
+    lassoColor: 'Color',
+    lassoDelete: 'Delete',
     lassoNewPage: 'Snip to New Page',
+    snipInsert: 'Insert Image',
+    snipCopy: 'Copy',
+    snipSave: 'Save PNG',
     cancel: 'Cancel',
     recoveryPrompt: 'Unsaved session found. Restore it?',
     restore: 'Restore',
@@ -143,6 +150,12 @@ export const TRANSLATIONS = {
     shareSavePdf: 'Save PDF',
     shareSaveCboard: 'Save .cboard',
     shareNearbyUnsupported: 'System/Nearby Share is not supported on this browser/device.',
+    duplicatePage: 'Duplicate Page',
+    deletePage: 'Delete Page',
+    titleMenu: 'Menu (M)',
+    titlePrevPage: 'Previous Page',
+    titleNextPage: 'Next Page',
+    titleAddPage: 'Insert Blank Page After Current (+)',
   },
   ml: {
     dir: 'ltr',
@@ -242,7 +255,14 @@ export const TRANSLATIONS = {
     toastTouchLocked: 'സ്റ്റൈലസ് മാത്രം മോഡ് ഓൺ (വിരൽ വരയ്ക്കൽ ലോക്ക്)',
     toastTouchUnlocked: 'ടച്ച് ഡ്രോയിംഗ് ഓൺ',
     lassoPasteHere: 'ഇവിടെ ഒട്ടിക്കുക',
+    lassoMoveResize: 'നീക്കുക / വലിപ്പം',
+    lassoDuplicate: 'പകർപ്പ്',
+    lassoColor: 'നിറം',
+    lassoDelete: 'നീക്കം',
     lassoNewPage: 'പുതിയ പേജിലേക്ക് സ്നിപ്പ്',
+    snipInsert: 'ചിത്രമായി ചേർക്കുക',
+    snipCopy: 'പകർത്തുക',
+    snipSave: 'PNG സേവ്',
     cancel: 'റദ്ദാക്കുക',
     recoveryPrompt: 'സേവ് ചെയ്യാത്ത സെഷൻ കണ്ടെത്തി. വീണ്ടെടുക്കണോ?',
     restore: 'വീണ്ടെടുക്കുക',
@@ -264,6 +284,36 @@ export const TRANSLATIONS = {
     updateLater: 'പിന്നീട്',
     updateInstall: 'ഡൗൺലോഡ് & റീസ്റ്റാർട്ട്',
     updateDownloading: 'അപ്‌ഡേറ്റ് ഡൗൺലോഡ് ചെയ്യുന്നു...',
+    shareBoard: 'ബോർഡ് പങ്കിടുക',
+    shareTitle: 'ബോർഡ് പങ്കിടുക',
+    shareTabPdf: 'PDF QR',
+    shareTabText: 'ടെക്സ്റ്റ് / ഫോർമുല QR',
+    shareModeOnline: 'ഓൺലൈൻ (1 മണിക്കൂർ)',
+    shareModeHotspot: 'ഓഫ്‌ലൈൻ ഹോട്ട്‌സ്‌പോട്ട് / LAN',
+    shareModeOffline: 'ഓഫ്‌ലൈൻ',
+    shareCreatingQr: 'QR കോഡ് തയ്യാറാക്കുന്നു...',
+    shareGeneratingPdf: 'QR കോഡ് തയ്യാറാക്കുന്നു...',
+    shareUploading: 'QR കോഡ് തയ്യാറാക്കുന്നു...',
+    shareOnlineHint: 'PDF ഡൗൺലോഡ് ചെയ്യാൻ വിദ്യാർത്ഥികൾക്ക് മൊബൈൽ ഡാറ്റ ഉപയോഗിച്ച് സ്കാൻ ചെയ്യാം.',
+    shareHotspotHint: 'ബോർഡ് ഹോട്ട്‌സ്‌പോട്ടിലേക്ക് കണക്റ്റ് ചെയ്ത് സ്കാൻ ചെയ്യുക — ഇന്റർനെറ്റ് ആവശ്യമില്ല',
+    shareWebOfflineNotice: 'ഓഫ്‌ലൈൻ മോഡ് — ചുവടെയുള്ള Nearby Share, Save PDF, അല്ലെങ്കിൽ Text QR ഉപയോഗിക്കുക.',
+    convertToText: 'ടെക്സ്റ്റാക്കി മാറ്റുക',
+    convertingText: 'മാറ്റുന്നു...',
+    downloadApk: 'APK ഡൗൺലോഡ്',
+    shareSwitchHotspot: 'ഓഫ്‌ലൈൻ ഹോട്ട്‌സ്‌പോട്ട് ഉപയോഗിക്കുക',
+    shareSwitchOnline: 'ഓൺലൈൻ QR ഉപയോഗിക്കുക',
+    shareRetryHotspot: 'ലോക്കൽ ഹോട്ട്‌സ്‌പോട്ട് QR പുതുക്കുക',
+    shareTextEmpty: 'ഓഫ്‌ലൈൻ QR കോഡ് ഉണ്ടാക്കാൻ മുകളിൽ ടെക്സ്റ്റോ ഫോർമുലയോ ടൈപ്പ് ചെയ്യുക.',
+    shareNearby: 'Nearby / സിസ്റ്റം ഷെയർ',
+    shareSavePdf: 'PDF സേവ് ചെയ്യുക',
+    shareSaveCboard: '.cboard സേവ് ചെയ്യുക',
+    shareNearbyUnsupported: 'ഈ ബ്രൗസറിൽ / ഉപകരണത്തിൽ System Share പിന്തുണയ്ക്കുന്നില്ല.',
+    duplicatePage: 'പേജ് പകർത്തുക',
+    deletePage: 'പേജ് ഇല്ലാതാക്കുക',
+    titleMenu: 'മെനു (M)',
+    titlePrevPage: 'മുൻ പേജ്',
+    titleNextPage: 'അടുത്ത പേജ്',
+    titleAddPage: 'പുതിയ പേജ് ചേർക്കുക (+)',
   },
   ar: {
     dir: 'rtl',
@@ -363,7 +413,14 @@ export const TRANSLATIONS = {
     toastTouchLocked: 'وضع القلم فقط مفعل (تم قفل رسم الإصبع)',
     toastTouchUnlocked: 'تم تفعيل الرسم باللمس',
     lassoPasteHere: 'لصق هنا',
+    lassoMoveResize: 'تحريك / تحجيم',
+    lassoDuplicate: 'تكرار',
+    lassoColor: 'لون',
+    lassoDelete: 'حذف',
     lassoNewPage: 'قص إلى صفحة جديدة',
+    snipInsert: 'إدراج كصورة',
+    snipCopy: 'نسخ',
+    snipSave: 'حفظ PNG',
     cancel: 'إلغاء',
     recoveryPrompt: 'تم العثور على جلسة غير محفوظة. هل تريد استعادتها؟',
     restore: 'استعادة',
@@ -385,6 +442,36 @@ export const TRANSLATIONS = {
     updateLater: 'لاحقاً',
     updateInstall: 'تنزيل وإعادة التشغيل',
     updateDownloading: 'جارٍ تنزيل التحديث...',
+    shareBoard: 'مشاركة السبورة',
+    shareTitle: 'مشاركة السبورة',
+    shareTabPdf: 'رمز QR للـ PDF',
+    shareTabText: 'رمز QR للنص / الصيغة',
+    shareModeOnline: 'متصل (صالح لساعة)',
+    shareModeHotspot: 'نقطة اتصال دون إنترنت / LAN',
+    shareModeOffline: 'دون إنترنت',
+    shareCreatingQr: 'جارٍ إنشاء رمز QR...',
+    shareGeneratingPdf: 'جارٍ إنشاء رمز QR...',
+    shareUploading: 'جارٍ إنشاء رمز QR...',
+    shareOnlineHint: 'يمكن للطلاب المسح ببيانات الهاتف لتنزيل ملف PDF فوراً.',
+    shareHotspotHint: 'اتصل بنقطة اتصال السبورة وامسح الرمز — لا يتطلب إنترنت',
+    shareWebOfflineNotice: 'وضع عدم الاتصال — استخدم المشاركة القريبة أو حفظ PDF أو رمز QR للنص أدناه.',
+    convertToText: 'تحويل إلى نص',
+    convertingText: 'جارٍ التحويل...',
+    downloadApk: 'تنزيل APK',
+    shareSwitchHotspot: 'استخدام نقطة الاتصال دون إنترنت',
+    shareSwitchOnline: 'استخدام رمز QR المباشر عبر الإنترنت',
+    shareRetryHotspot: 'تحديث رمز QR المحلي',
+    shareTextEmpty: 'اكتب نصاً أو صيغة أعلاه لإنشاء رمز QR دون إنترنت.',
+    shareNearby: 'المشاركة القريبة / النظام',
+    shareSavePdf: 'حفظ PDF',
+    shareSaveCboard: 'حفظ .cboard',
+    shareNearbyUnsupported: 'المشاركة القريبة غير مدعومة على هذا المتصفح/الجهاز.',
+    duplicatePage: 'تكرار الصفحة',
+    deletePage: 'حذف الصفحة',
+    titleMenu: 'القائمة (M)',
+    titlePrevPage: 'الصفحة السابقة',
+    titleNextPage: 'الصفحة التالية',
+    titleAddPage: 'إدراج صفحة بيضاء (+)',
   },
 };
 
@@ -409,6 +496,21 @@ export function applyLanguage(lang) {
     const key = el.getAttribute('data-i18n');
     if (dict[key]) {
       el.textContent = dict[key];
+    }
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-title');
+    if (dict[key]) {
+      el.title = dict[key];
+      if (el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', dict[key]);
+      }
+    }
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (dict[key]) {
+      el.setAttribute('placeholder', dict[key]);
     }
   });
   [

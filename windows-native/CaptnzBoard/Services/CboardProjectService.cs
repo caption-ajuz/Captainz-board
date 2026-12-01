@@ -80,6 +80,7 @@ internal sealed class CboardImageDto
     public double Width { get; set; }
     public double Height { get; set; }
     public double RotationDeg { get; set; }
+    public bool IsKitElement { get; set; }
 }
 
 public static class CboardProjectService
@@ -169,7 +170,8 @@ public static class CboardProjectService
                     Y = img.Y,
                     Width = img.Width,
                     Height = img.Height,
-                    RotationDeg = img.RotationDeg
+                    RotationDeg = img.RotationDeg,
+                    IsKitElement = img.IsKitElement
                 }).ToList()
             };
             dto.Pages.Add(pageDto);
@@ -242,7 +244,7 @@ public static class CboardProjectService
                 using var ms = new MemoryStream(isfBytes);
                 var loadedStrokes = new StrokeCollection(ms);
                 foreach (var s in loadedStrokes)
-                    page.Strokes.Add(s);
+                    page.Strokes.Add(CustomStrokeMetadata.ReconstructFromIsf(s));
             }
 
             foreach (var sDto in pDto.Shapes)
@@ -290,7 +292,8 @@ public static class CboardProjectService
                     Y = imgDto.Y,
                     Width = imgDto.Width,
                     Height = imgDto.Height,
-                    RotationDeg = imgDto.RotationDeg
+                    RotationDeg = imgDto.RotationDeg,
+                    IsKitElement = imgDto.IsKitElement
                 });
             }
 

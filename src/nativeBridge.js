@@ -15,6 +15,10 @@ export function postToNative(type, payload = {}) {
   }
 }
 
+export function notifyNativeLanguage(lang) {
+  postToNative('set-language', { lang });
+}
+
 function isElementVisible(el) {
   if (!el) return false;
   if (el.classList.contains('hidden')) return false;
@@ -73,6 +77,7 @@ export function collectHudRects() {
   addEl(document.getElementById('btn-orb-toggle'));
 
   addEl(document.getElementById('lasso-actions'));
+  addEl(document.getElementById('snip-actions'));
   addEl(document.getElementById('smart-ink-chip'));
   addEl(document.getElementById('recovery-banner'));
   addEl(document.getElementById('apk-update-banner'));
@@ -105,10 +110,10 @@ export function initHudRectTracker() {
   };
 
   const mo = new MutationObserver(scheduleSend);
-  mo.observe(document.body, {
+  mo.observe(document.documentElement, {
     subtree: true,
     attributes: true,
-    attributeFilter: ['class', 'style', 'hidden'],
+    attributeFilter: ['class', 'style', 'hidden', 'dir', 'lang'],
     childList: true,
   });
 
@@ -121,6 +126,7 @@ export function initHudRectTracker() {
     'toolbox-orb-dock',
     'orb-panel',
     'lasso-actions',
+    'snip-actions',
     'smart-ink-chip',
     'recovery-banner',
     'toast',

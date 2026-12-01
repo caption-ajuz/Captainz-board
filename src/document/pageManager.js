@@ -105,6 +105,33 @@ export class PageManager {
     this.onPageChanged?.(this.getCurrentPage(), this.currentIndex);
   }
 
+  duplicatePage(index) {
+    const src = this.pages[index];
+    if (!src) return null;
+    const clone = {
+      ...src,
+      id: `pg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      strokes: (src.strokes || []).map((s) => ({
+        ...s,
+        id: `str_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        points: (s.points || []).map((p) => ({ ...p })),
+        shape: s.shape ? { ...s.shape } : undefined,
+      })),
+      redoStack: [],
+      stamps: (src.stamps || []).map((st) => ({
+        ...st,
+        id: `${st.kind || 'st'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      })),
+    };
+    const insertAt = index + 1;
+    this.pages.splice(insertAt, 0, clone);
+    this.currentIndex = insertAt;
+    this.releaseInactivePageBuffers(this.currentIndex);
+    this.onPagesUpdated?.();
+    this.onPageChanged?.(clone, this.currentIndex);
+    return clone;
+  }
+
   setBackground(bg) {
     this.defaultBackground = bg;
     const page = this.getCurrentPage();

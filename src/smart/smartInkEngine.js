@@ -207,8 +207,9 @@ export class OfflineSmartInkEngine {
   }
 
   async resolvePreferredInstalledLang(uiLang = 'en') {
+    const shortLang = String(uiLang || 'en').split('-')[0].toLowerCase();
     const map = { en: 'eng', ml: 'mal', ar: 'ara' };
-    const preferred = map[uiLang] || 'eng';
+    const preferred = map[shortLang] || 'eng';
     if (await this.isPackInstalled(preferred)) return preferred;
     for (const p of LANGUAGE_PACKS) {
       if (await this.isPackInstalled(p.code)) return p.code;
@@ -308,5 +309,35 @@ export class OfflineSmartInkEngine {
 
     const { data } = await this._worker.recognize(canvas);
     return data?.text || '';
+  }
+
+  /**
+   * Recognizes a pre-rendered high-contrast PNG data URL (used as fallback from native WPF ink).
+   */
+  async recognizeImageDataUrl(dataUrl, langHint = 'en') {
+    if (!dataUrl) return { text: '', langCode: 'eng' };
+    const langCode = await this.resolvePreferredInstalledLang(langHint);
+    const packData = await this._getPackBytes(langCode);
+    if (!packData) return { text: '', langCode };
+
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = dataUrl;
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width || 128;
+    canvas.height = img.naturalHeight || img.height || 64;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+
+    const text = await this.recognizeCanvas(canvas, langCode, packData);
+    canvas.width = 0;
+    canvas.height = 0;
+    return { text: (text || '').trim(), langCode };
   }
 }

@@ -40,6 +40,14 @@ export class GeometryKitManager {
       el: null,
     };
 
+    this.axes = {
+      active: false,
+      x: 340,
+      y: 200,
+      size: 320,
+      el: null,
+    };
+
     // Wire pen edge-snapping hook into InkEngine
     this.inkEngine.setSnapPointTransform((pt) => this.snapPointToRuler(pt));
   }
@@ -72,6 +80,9 @@ export class GeometryKitManager {
     } else if (toolName === 'compass') {
       this.compass.cx = cx;
       this.compass.cy = cy;
+    } else if (toolName === 'axes') {
+      this.axes.x = Math.max(40, cx - this.axes.size / 2);
+      this.axes.y = Math.max(40, cy - this.axes.size / 2);
     }
   }
 
@@ -121,6 +132,7 @@ export class GeometryKitManager {
     if (this.ruler.active) this._buildRuler();
     if (this.protractor.active) this._buildProtractor();
     if (this.compass.active) this._buildCompass();
+    if (this.axes.active) this._buildAxes();
   }
 
   _buildRuler() {
@@ -508,5 +520,111 @@ export class GeometryKitManager {
 
     this.layerEl.appendChild(el);
     c.el = el;
+  }
+
+  _buildAxes() {
+    const a = this.axes;
+    const el = document.createElement('div');
+    el.className = 'geo-tool geo-axes';
+    el.style.left = `${a.x}px`;
+    el.style.top = `${a.y}px`;
+    el.style.width = `${a.size}px`;
+    el.style.height = `${a.size}px`;
+
+    const buildAxesSvg = (size) => {
+      const pad = 20;
+      const mid = size / 2;
+      const ticks = [];
+      for (let d = 30; d < mid - pad - 10; d += 30) {
+        ticks.push(`<line x1="${mid + d}" y1="${mid - 4}" x2="${mid + d}" y2="${mid + 4}" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>`);
+        ticks.push(`<line x1="${mid - d}" y1="${mid - 4}" x2="${mid - d}" y2="${mid + 4}" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>`);
+        ticks.push(`<line x1="${mid - 4}" y1="${mid + d}" x2="${mid + 4}" y2="${mid + d}" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>`);
+        ticks.push(`<line x1="${mid - 4}" y1="${mid - d}" x2="${mid + 4}" y2="${mid - d}" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>`);
+      }
+      return `
+        <svg class="geo-axes-svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
+          <line x1="${pad}" y1="${mid}" x2="${size - pad}" y2="${mid}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <line x1="${mid}" y1="${pad}" x2="${mid}" y2="${size - pad}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <polyline points="${size - pad - 8},${mid - 5} ${size - pad},${mid} ${size - pad - 8},${mid + 5}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <polyline points="${pad + 8},${mid - 5} ${pad},${mid} ${pad + 8},${mid + 5}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <polyline points="${mid - 5},${pad + 8} ${mid},${pad} ${mid + 5},${pad + 8}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <polyline points="${mid - 5},${size - pad - 8} ${mid},${size - pad} ${mid + 5},${size - pad - 8}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          ${ticks.join('')}
+          <text x="${size - pad - 4}" y="${mid + 16}" font-size="12" font-weight="700" fill="currentColor">X</text>
+          <text x="${mid + 9}" y="${pad + 6}" font-size="12" font-weight="700" fill="currentColor">Y</text>
+          <text x="${mid + 6}" y="${mid + 14}" font-size="11" font-weight="600" fill="currentColor" opacity="0.75">O</text>
+        </svg>
+      `;
+    };
+
+    el.innerHTML = `
+      <div class="geo-axes-svg-host">${buildAxesSvg(a.size)}</div>
+      <div class="geo-hud-pill geo-axes-hud">
+        <button class="geo-close-btn" title="Hide Coordinate Axes" type="button">✕</button>
+      </div>
+      <div class="geo-axes-resize" title="Drag to resize axes"></div>
+    `;
+
+    el.querySelector('.geo-close-btn').addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.querySelector('.geo-close-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggle('axes');
+    });
+
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.geo-close-btn') || e.target.closest('.geo-axes-resize')) return;
+      e.stopPropagation();
+      el.setPointerCapture(e.pointerId);
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const ox = a.x;
+      const oy = a.y;
+      const onMove = (mv) => {
+        const sc = this.getScale?.() || 1;
+        a.x = ox + (mv.clientX - sx) / sc;
+        a.y = oy + (mv.clientY - sy) / sc;
+        el.style.left = `${a.x}px`;
+        el.style.top = `${a.y}px`;
+      };
+      const onUp = () => {
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
+      };
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
+    });
+
+    const resizeKnob = el.querySelector('.geo-axes-resize');
+    const svgHost = el.querySelector('.geo-axes-svg-host');
+    resizeKnob.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      resizeKnob.setPointerCapture(e.pointerId);
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const origSize = a.size;
+      const onMove = (mv) => {
+        const sc = this.getScale?.() || 1;
+        const dx = (mv.clientX - sx) / sc;
+        const dy = (mv.clientY - sy) / sc;
+        const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+        a.size = Math.max(200, Math.min(720, Math.round(origSize + delta)));
+        el.style.width = `${a.size}px`;
+        el.style.height = `${a.size}px`;
+        svgHost.innerHTML = buildAxesSvg(a.size);
+      };
+      const onUp = () => {
+        resizeKnob.removeEventListener('pointermove', onMove);
+        resizeKnob.removeEventListener('pointerup', onUp);
+        resizeKnob.removeEventListener('pointercancel', onUp);
+      };
+      resizeKnob.addEventListener('pointermove', onMove);
+      resizeKnob.addEventListener('pointerup', onUp);
+      resizeKnob.addEventListener('pointercancel', onUp);
+    });
+
+    this.layerEl.appendChild(el);
+    a.el = el;
   }
 }

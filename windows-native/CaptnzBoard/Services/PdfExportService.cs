@@ -34,7 +34,12 @@ public static class PdfExportService
                 {
                     using var pdfPage = session.Document.GetPage(p.PdfPageIndex);
                     using var stream = new InMemoryRandomAccessStream();
-                    await pdfPage.RenderToStreamAsync(stream, new PdfPageRenderOptions { DestinationWidth = 1920 });
+                    await pdfPage.RenderToStreamAsync(stream, new PdfPageRenderOptions
+                    {
+                        DestinationWidth = 2640,
+                        BackgroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255),
+                        IsIgnoringHighContrast = true
+                    });
                     stream.Seek(0);
                     using var netStream = stream.AsStreamForRead();
                     using var ms = new MemoryStream();
@@ -156,6 +161,10 @@ public static class PdfExportService
             LineCap = XLineCap.Round,
             LineJoin = XLineJoin.Round
         };
+        if (stroke is DashedStroke ds)
+        {
+            pen.DashStyle = ds.IsDotted ? XDashStyle.Dot : XDashStyle.Dash;
+        }
 
         if (pts.Count == 1)
         {

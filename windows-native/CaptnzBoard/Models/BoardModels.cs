@@ -19,6 +19,7 @@ public enum ToolType
     EraserStroke,
     EraserPoint,
     Select,
+    Snip,
     LaserRed,
     LaserBlue,
     Hand,
@@ -97,6 +98,7 @@ public sealed class BoardImageData
     public double Width { get; set; }
     public double Height { get; set; }
     public double RotationDeg { get; set; }
+    public bool IsKitElement { get; set; }
 
     public BitmapImage ToBitmapImage()
     {
@@ -191,6 +193,17 @@ public sealed class ImageAddedCommand(BoardImageData image) : IBoardCommand
         if (!page.Images.Contains(image))
             page.Images.Add(image);
     }
+}
+
+public sealed class ImageRemovedCommand(BoardImageData image) : IBoardCommand
+{
+    public void Undo(BoardPage page)
+    {
+        if (!page.Images.Contains(image))
+            page.Images.Add(image);
+    }
+
+    public void Redo(BoardPage page) => page.Images.Remove(image);
 }
 
 public sealed class SmartInkConvertCommand(

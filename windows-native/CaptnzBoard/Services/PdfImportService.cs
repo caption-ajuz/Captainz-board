@@ -91,7 +91,12 @@ public sealed class LazyPdfSession
         {
             using var page = Document.GetPage(pageIndex);
             using var stream = new InMemoryRandomAccessStream();
-            await page.RenderToStreamAsync(stream, new PdfPageRenderOptions { DestinationWidth = 260 });
+            await page.RenderToStreamAsync(stream, new PdfPageRenderOptions
+            {
+                DestinationWidth = 360,
+                BackgroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255),
+                IsIgnoringHighContrast = true
+            });
             stream.Seek(0);
             var bmp = StreamToFrozenBitmap(stream);
             _thumbCache[pageIndex] = bmp;
@@ -107,14 +112,42 @@ public sealed class LazyPdfSession
     {
         using var page = Document.GetPage(pageIndex);
         var size = page.Size;
-        double aspect = size.Height > 0 ? size.Width / size.Height : 16.0 / 9.0;
+        double pageW = Math.Max(size.Width, 1);
+        double pageH = Math.Max(size.Height, 1);
+        double aspect = pageW / pageH;
 
-        // Viewport-adaptive DPI (~150-200 DPI equivalent), clamped to avoid 4K stall
-        double targetW = Math.Clamp(Math.Max(viewportWidth, viewportHeight * aspect) * 1.25, 1280, 2400);
-        uint destW = (uint)Math.Round(targetW);
+        // Compute fitted screen dimensions inside padded viewport
+        double availW = Math.Max(400, viewportWidth - 96);
+        double availH = Math.Max(300, viewportHeight - 80);
+        double fitScale = Math.Min(availW / pageW, availH / pageH);
+        double fittedW = pageW * fitScale;
+        double fittedH = pageH * fitScale;
+
+        // Render at 2.5x–3x DPI (minimum 220 DPI; 2.75x of 96 DPI = 264 DPI)
+        const double minDpiScale = 264.0 / 96.0; // 2.75x (~264 DPI, >= 220 DPI)
+        double desiredW = Math.Max(pageW * minDpiScale, fittedW * 2.75);
+        double desiredH = desiredW / aspect;
+
+        // Clamp longest edge to 4200px to keep memory safe on huge architectural PDFs
+        const double maxEdge = 4200.0;
+        if (desiredW > maxEdge || desiredH > maxEdge)
+        {
+            double clampScale = maxEdge / Math.Max(desiredW, desiredH);
+            desiredW *= clampScale;
+            desiredH *= clampScale;
+        }
+
+        uint destW = (uint)Math.Max(1280, Math.Round(desiredW));
+        uint destH = (uint)Math.Max(720, Math.Round(desiredH));
 
         using var stream = new InMemoryRandomAccessStream();
-        var options = new PdfPageRenderOptions { DestinationWidth = destW };
+        var options = new PdfPageRenderOptions
+        {
+            DestinationWidth = destW,
+            DestinationHeight = destH,
+            BackgroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255),
+            IsIgnoringHighContrast = true
+        };
         await page.RenderToStreamAsync(stream, options);
         stream.Seek(0);
         return StreamToFrozenBitmap(stream);
