@@ -26,20 +26,39 @@ public partial class MainWindow : Window
     private ToolType _activePenStyle = ToolType.PenFountain;
     private ToolType _activeEraserStyle = ToolType.EraserStroke;
     private ToolType _activeLaserStyle = ToolType.LaserRed;
-    private ToolType _activeShapeStyle = ToolType.ShapeArrow;
 
     private Color _currentColor = Colors.White;
     private Color _highlighterColor = Color.FromRgb(250, 204, 21);
     private bool _highlighterChisel = true;
     private bool _highlighterSnap = true;
     private double _strokeThickness = 4.0;
+    private double _streamlineSmoothness = 35.0;
+    private double _nibAngleDeg = 38.0;
+    private string _dashPattern = "dashed";
+    private double _vanishFadeSeconds = 4.0;
     private bool _isLightToolbar;
     private bool _smartInkMode;
+    private bool _quickShapeEnabled = true;
+    private bool _vanishSlidesEnabled;
+    private bool _stickyGridEnabled;
+    private bool _palmEraserEnabled = true;
     private bool _touchLocked;
+    private bool _isOrbOpen = true;
+    private string _activeOrbTab = "pens";
+    private string _activeKit = "geometry";
+    private string _activeChemGroup = "organic";
 
     private readonly SmartInkService _smartInkService = new();
     private GitHubUpdateInfo? _pendingUpdate;
     private CancellationTokenSource? _pdfRenderCts;
+    private readonly Dictionary<string, LazyPdfSession> _pdfSessions = new();
+    private string? _currentCboardPath;
+
+    // Floating card drag state
+    private bool _isDraggingOrb;
+    private Point _orbDragStart;
+    private double _orbOffsetX;
+    private double _orbOffsetY;
 
     // Favorite pen slots (Tool, Color, Thickness)
     private readonly (ToolType Tool, Color Color, double Size)[] _favPens =
@@ -54,20 +73,29 @@ public partial class MainWindow : Window
     private Point _shapeStart;
     private Path? _shapePreviewPath;
 
+    // QuickShape 450ms hold-to-snap state
+    private readonly DispatcherTimer _quickShapeHoldTimer;
+    private Point _lastInkMovePt;
+    private bool _quickShapeHeldLongEnough;
+    private bool _isInkingNow;
+
     // Laser pointer state
     private bool _isLasering;
     private readonly List<(Point Pt, DateTime Time)> _laserPoints = [];
     private readonly DispatcherTimer _laserTimer;
 
-    // Vanishing ink tracking
-    private readonly List<(Stroke Stroke, BoardPage Page, DateTime Created)> _vanishingStrokes = [];
+    // Vanishing ink tracking (Stroke, Page, Created, FadeSeconds)
+    private readonly List<(Stroke Stroke, BoardPage Page, DateTime Created, double FadeSec)> _vanishingStrokes = [];
     private readonly DispatcherTimer _vanishTimer;
+    private readonly DispatcherTimer _autosaveTimer;
 
-    // Geometry tools (Ruler & Protractor)
+    // Geometry tools (Ruler, Protractor, Compass)
     private Border? _rulerVisual;
     private double _rulerX = 320, _rulerY = 340, _rulerAngle;
     private Border? _protractorVisual;
     private double _protractorX = 680, _protractorY = 280, _protractorAngle;
+    private Border? _compassVisual;
+    private double _compassX = 500, _compassY = 320, _compassRadius = 110;
 
     // Pan & Zoom state (100% scale = 1.0 at startup)
     private Matrix _boardMatrix = Matrix.Identity;
@@ -89,19 +117,26 @@ public partial class MainWindow : Window
 
     private static readonly Color[] QuickColors =
     [
-        Colors.White,
         Color.FromRgb(17, 24, 39),
+        Colors.White,
         Color.FromRgb(239, 68, 68),
-        Color.FromRgb(77, 139, 255),
+        Color.FromRgb(37, 99, 235),
         Color.FromRgb(16, 185, 129),
-        Color.FromRgb(245, 158, 11)
+        Color.FromRgb(245, 158, 11),
+        Color.FromRgb(139, 92, 246),
+        Color.FromRgb(6, 182, 212)
     ];
 
     public MainWindow()
     {
         InitializeComponent();
+        MaxHeight = SystemParameters.MaximizedPrimaryScreenHeight;
+        MaxWidth = SystemParameters.MaximizedPrimaryScreenWidth;
+
         InitColorPalette();
+        InitChemistryKit();
         ApplyInkAttributes();
+        SetActiveTool(ToolType.PenFountain);
         LoadPage(_currentPageIndex);
 
         _laserTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -110,12 +145,34 @@ public partial class MainWindow : Window
         _vanishTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
         _vanishTimer.Tick += VanishTimer_Tick;
 
+        _quickShapeHoldTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        _quickShapeHoldTimer.Tick += (_, _) =>
+        {
+            _quickShapeHoldTimer.Stop();
+            if (_isInkingNow) _quickShapeHeldLongEnough = true;
+        };
+
+        _autosaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(18) };
+        _autosaveTimer.Tick += async (_, _) => await AutosaveRecoveryAsync();
+        _autosaveTimer.Start();
+
         Loaded += (_, _) =>
         {
+            MaxHeight = SystemParameters.MaximizedPrimaryScreenHeight;
+            MaxWidth = SystemParameters.MaximizedPrimaryScreenWidth;
             ResetZoomTo100();
+            CheckStartupRecovery();
+            RefreshRecentFilesList();
             _ = CheckForUpdatesInBackgroundAsync();
         };
 
+        StateChanged += (_, _) =>
+        {
+            MaxHeight = SystemParameters.MaximizedPrimaryScreenHeight;
+            MaxWidth = SystemParameters.MaximizedPrimaryScreenWidth;
+        };
+
+        Closing += (_, _) => CboardProjectService.ClearRecovery();
         SizeChanged += (_, _) => UpdateBackgroundImageLayout();
     }
 
@@ -182,7 +239,7 @@ public partial class MainWindow : Window
                 tip = StylusTip.Rectangle;
                 width = Math.Max(1.8, _strokeThickness * 0.75);
                 height = Math.Max(3.0, _strokeThickness * 1.45);
-                tipTransform.Rotate(38);
+                tipTransform.Rotate(_nibAngleDeg);
                 break;
 
             case ToolType.PenFineliner:
@@ -432,34 +489,23 @@ public partial class MainWindow : Window
 
     #endregion
 
-    #region Minimalist Bottom Dock & Contextual Popovers
+    #region Floating Card Controller (Pens | Kits | Smart)
 
     private void SetActiveTool(ToolType tool)
     {
         _currentTool = tool;
-        ToolPopover.Visibility = Visibility.Collapsed;
 
         bool isPen = tool is ToolType.PenFountain or ToolType.PenFineliner or ToolType.PenMarker
             or ToolType.PenChalk or ToolType.PenPencil or ToolType.PenDashed or ToolType.PenVanishing;
         bool isEraser = tool is ToolType.EraserStroke or ToolType.EraserPoint;
         bool isLaser = tool is ToolType.LaserRed or ToolType.LaserBlue;
-        bool isShape = tool is ToolType.ShapeLine or ToolType.ShapeArrow or ToolType.ShapeDoubleArrow
-            or ToolType.ShapeRect or ToolType.ShapeRoundedRect or ToolType.ShapeCircle
-            or ToolType.ShapeTriangle or ToolType.ShapeStar or ToolType.ShapeAxes;
 
         if (isPen) _activePenStyle = tool;
         if (isEraser) _activeEraserStyle = tool;
         if (isLaser) _activeLaserStyle = tool;
-        if (isShape) _activeShapeStyle = tool;
 
-        PenBtn.IsChecked = isPen;
-        HighlighterBtn.IsChecked = tool == ToolType.Highlighter;
-        EraserBtn.IsChecked = isEraser;
-        LassoBtn.IsChecked = tool == ToolType.Select;
-        LaserBtn.IsChecked = isLaser;
-        ShapesBtn.IsChecked = isShape;
-        TextBtn.IsChecked = tool is ToolType.Text or ToolType.StickyNote;
-
+        UpdateToolTileVisuals();
+        UpdateDynamicContextRow();
         ApplyInkAttributes();
 
         BoardInkCanvas.EditingMode = tool switch
@@ -476,231 +522,431 @@ public partial class MainWindow : Window
         if (tool != ToolType.Select) LassoActionsPill.Visibility = Visibility.Collapsed;
     }
 
-    private void PenDockBtn_Click(object sender, RoutedEventArgs e)
+    private void UpdateToolTileVisuals()
     {
-        bool wasPen = PenBtn.IsChecked == true && _currentTool == _activePenStyle;
-        SetActiveTool(_activePenStyle);
-        if (wasPen) ShowPenPopover();
-    }
+        if (!IsInitialized) return;
 
-    private void HighlighterDockBtn_Click(object sender, RoutedEventArgs e)
-    {
-        bool wasHi = _currentTool == ToolType.Highlighter;
-        SetActiveTool(ToolType.Highlighter);
-        if (wasHi) ShowHighlighterPopover();
-    }
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));   // #28354D
+        var activeBorder = new SolidColorBrush(Color.FromRgb(79, 139, 255)); // #4F8BFF
+        var activeText = new SolidColorBrush(Color.FromRgb(245, 242, 235));
+        var mutedBrush = new SolidColorBrush(Color.FromRgb(166, 176, 194));
 
-    private void EraserDockBtn_Click(object sender, RoutedEventArgs e)
-    {
-        SetActiveTool(_activeEraserStyle);
-        ShowEraserPopover();
-    }
-
-    private void LassoDockBtn_Click(object sender, RoutedEventArgs e) => SetActiveTool(ToolType.Select);
-
-    private void LaserDockBtn_Click(object sender, RoutedEventArgs e)
-    {
-        SetActiveTool(_activeLaserStyle);
-        ShowLaserPopover();
-    }
-
-    private void ShapesDockBtn_Click(object sender, RoutedEventArgs e)
-    {
-        SetActiveTool(_activeShapeStyle);
-        ShowShapesPopover();
-    }
-
-    private void TextDockBtn_Click(object sender, RoutedEventArgs e)
-    {
-        SetActiveTool(ToolType.Text);
-        ShowTextAndStickyPopover();
-    }
-
-    private void GeometryDockBtn_Click(object sender, RoutedEventArgs e) => ShowGeometryPopover();
-
-    private void ShowPenPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row1 = new WrapPanel { MaxWidth = 420 };
-        AddPopoverBtn(row1, "Fountain", () => SetActiveTool(ToolType.PenFountain), _currentTool == ToolType.PenFountain);
-        AddPopoverBtn(row1, "Fineliner", () => SetActiveTool(ToolType.PenFineliner), _currentTool == ToolType.PenFineliner);
-        AddPopoverBtn(row1, "Marker", () => SetActiveTool(ToolType.PenMarker), _currentTool == ToolType.PenMarker);
-        AddPopoverBtn(row1, "Chalk", () => SetActiveTool(ToolType.PenChalk), _currentTool == ToolType.PenChalk);
-        AddPopoverBtn(row1, "Pencil", () => SetActiveTool(ToolType.PenPencil), _currentTool == ToolType.PenPencil);
-        AddPopoverBtn(row1, "Dashed", () => SetActiveTool(ToolType.PenDashed), _currentTool == ToolType.PenDashed);
-        AddPopoverBtn(row1, "Vanish (3.5s)", () => SetActiveTool(ToolType.PenVanishing), _currentTool == ToolType.PenVanishing);
-        ToolPopoverContent.Children.Add(row1);
-
-        var favRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        favRow.Children.Add(new TextBlock { Text = "Favorites:", Foreground = new SolidColorBrush(Color.FromRgb(166, 176, 194)), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) });
-        for (int i = 0; i < _favPens.Length; i++)
-        {
-            int idx = i;
-            var slot = _favPens[idx];
-            var dot = new Border
-            {
-                Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(slot.Color),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(77, 139, 255)),
-                BorderThickness = new Thickness(1.5),
-                Margin = new Thickness(4, 0, 4, 0),
-                Cursor = Cursors.Hand,
-                ToolTip = $"Favorite {idx + 1} (Right-click to save current)"
-            };
-            dot.MouseLeftButtonDown += (_, _) =>
-            {
-                _currentColor = _favPens[idx].Color;
-                _strokeThickness = _favPens[idx].Size;
-                ThicknessSlider.Value = _strokeThickness;
-                ThicknessPreviewDot.Fill = new SolidColorBrush(_currentColor);
-                SetActiveTool(_favPens[idx].Tool);
-            };
-            dot.MouseRightButtonDown += (_, _) =>
-            {
-                _favPens[idx] = (_activePenStyle, _currentColor, _strokeThickness);
-                dot.Background = new SolidColorBrush(_currentColor);
-                ShowToast($"Saved to Favorite {idx + 1}");
-            };
-            favRow.Children.Add(dot);
-        }
-        ToolPopoverContent.Children.Add(favRow);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
-
-    private void ShowHighlighterPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        AddPopoverBtn(row, _highlighterChisel ? "Tip: Chisel" : "Tip: Round", () =>
-        {
-            _highlighterChisel = !_highlighterChisel;
-            ApplyInkAttributes();
-            ShowHighlighterPopover();
-        }, true);
-        AddPopoverBtn(row, _highlighterSnap ? "Line Snap: ON" : "Line Snap: OFF", () =>
-        {
-            _highlighterSnap = !_highlighterSnap;
-            HighlighterSnapBtn.Content = _highlighterSnap ? "Snap: ON" : "Snap: OFF";
-            ShowHighlighterPopover();
-        }, _highlighterSnap);
-
-        Color[] hiColors =
+        Button[] penBtns =
         [
-            Color.FromRgb(250, 204, 21),
-            Color.FromRgb(74, 222, 128),
-            Color.FromRgb(56, 189, 248),
-            Color.FromRgb(244, 114, 182),
-            Color.FromRgb(251, 146, 60)
+            ToolTechnicalBtn, ToolFountainBtn, ToolChalkBtn, ToolPencilBtn,
+            ToolMarkerBtn, ToolDashedBtn, ToolHighlightBtn, ToolVanishBtn
         ];
-        foreach (var hc in hiColors)
+        foreach (var btn in penBtns)
         {
-            var c = hc;
-            var dot = new Border
+            if (btn == null) continue;
+            bool isActive = Enum.TryParse<ToolType>(btn.Tag?.ToString(), out var t) && t == _currentTool;
+            btn.Background = isActive ? activeBg : Brushes.Transparent;
+            btn.BorderBrush = isActive ? activeBorder : Brushes.Transparent;
+            if (btn.Content is StackPanel sp)
             {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(11),
-                Background = new SolidColorBrush(c), Margin = new Thickness(4, 0, 2, 0),
-                Cursor = Cursors.Hand
-            };
-            dot.MouseLeftButtonDown += (_, _) => { _highlighterColor = c; ApplyInkAttributes(); ToolPopover.Visibility = Visibility.Collapsed; };
-            row.Children.Add(dot);
+                if (sp.Children[0] is Path p) p.Stroke = isActive ? activeBorder : mutedBrush;
+                if (sp.Children[1] is TextBlock tb) tb.Foreground = isActive ? activeText : mutedBrush;
+            }
         }
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
 
-    private void ShowEraserPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        AddPopoverBtn(row, "Stroke Eraser", () => SetActiveTool(ToolType.EraserStroke), _currentTool == ToolType.EraserStroke);
-        AddPopoverBtn(row, "Point Eraser", () => SetActiveTool(ToolType.EraserPoint), _currentTool == ToolType.EraserPoint);
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
-
-    private void ShowLaserPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        AddPopoverBtn(row, "Red Laser", () => SetActiveTool(ToolType.LaserRed), _currentTool == ToolType.LaserRed);
-        AddPopoverBtn(row, "Blue Laser", () => SetActiveTool(ToolType.LaserBlue), _currentTool == ToolType.LaserBlue);
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
-
-    private void ShowShapesPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new WrapPanel { MaxWidth = 420 };
-        AddPopoverBtn(row, "Line", () => SetActiveTool(ToolType.ShapeLine), _currentTool == ToolType.ShapeLine);
-        AddPopoverBtn(row, "Arrow", () => SetActiveTool(ToolType.ShapeArrow), _currentTool == ToolType.ShapeArrow);
-        AddPopoverBtn(row, "Double Arrow", () => SetActiveTool(ToolType.ShapeDoubleArrow), _currentTool == ToolType.ShapeDoubleArrow);
-        AddPopoverBtn(row, "Rectangle", () => SetActiveTool(ToolType.ShapeRect), _currentTool == ToolType.ShapeRect);
-        AddPopoverBtn(row, "Rounded", () => SetActiveTool(ToolType.ShapeRoundedRect), _currentTool == ToolType.ShapeRoundedRect);
-        AddPopoverBtn(row, "Circle", () => SetActiveTool(ToolType.ShapeCircle), _currentTool == ToolType.ShapeCircle);
-        AddPopoverBtn(row, "Triangle", () => SetActiveTool(ToolType.ShapeTriangle), _currentTool == ToolType.ShapeTriangle);
-        AddPopoverBtn(row, "Star", () => SetActiveTool(ToolType.ShapeStar), _currentTool == ToolType.ShapeStar);
-        AddPopoverBtn(row, "Axes", () => SetActiveTool(ToolType.ShapeAxes), _currentTool == ToolType.ShapeAxes);
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
-
-    private void ShowTextAndStickyPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        AddPopoverBtn(row, "Text Box", () => SetActiveTool(ToolType.Text), _currentTool == ToolType.Text);
-        row.Children.Add(new TextBlock { Text = "Sticky Note:", Foreground = new SolidColorBrush(Color.FromRgb(166, 176, 194)), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) });
-        Color[] noteColors =
+        Button[] utilBtns =
         [
-            Color.FromRgb(254, 240, 138),
-            Color.FromRgb(187, 247, 208),
-            Color.FromRgb(186, 230, 253),
-            Color.FromRgb(254, 205, 211),
-            Color.FromRgb(233, 213, 255)
+            UtilEraserStrokeBtn, UtilEraserPointBtn, UtilLaserRedBtn,
+            UtilLaserBlueBtn, UtilLassoBtn, UtilHandBtn
         ];
-        foreach (var nc in noteColors)
+        foreach (var btn in utilBtns)
         {
-            var c = nc;
-            var dot = new Border
-            {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(6),
-                Background = new SolidColorBrush(c), Margin = new Thickness(3, 0, 3, 0),
-                Cursor = Cursors.Hand
-            };
-            dot.MouseLeftButtonDown += (_, _) =>
-            {
-                ToolPopover.Visibility = Visibility.Collapsed;
-                PlaceStickyNoteCentered(c);
-            };
-            row.Children.Add(dot);
+            if (btn == null) continue;
+            bool isActive = Enum.TryParse<ToolType>(btn.Tag?.ToString(), out var t) && t == _currentTool;
+            btn.Background = isActive ? activeBg : Brushes.Transparent;
+            btn.BorderBrush = isActive ? activeBorder : Brushes.Transparent;
+            if (btn.Content is Path p) p.Stroke = isActive ? activeBorder : mutedBrush;
         }
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
 
-    private void ShowGeometryPopover()
-    {
-        ToolPopoverContent.Children.Clear();
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        AddPopoverBtn(row, _rulerVisual == null ? "Show Ruler" : "Hide Ruler", ToggleRuler, _rulerVisual != null);
-        AddPopoverBtn(row, _protractorVisual == null ? "Show Protractor" : "Hide Protractor", ToggleProtractor, _protractorVisual != null);
-        ToolPopoverContent.Children.Add(row);
-        ToolPopover.Visibility = Visibility.Visible;
-    }
-
-    private void AddPopoverBtn(Panel parent, string label, Action onClick, bool active = false)
-    {
-        var btn = new Button
+        if (FooterHandBtn != null && FooterHandIcon != null)
         {
-            Style = (Style)FindResource("PopoverChipStyle"),
-            Content = label
+            bool handActive = _currentTool == ToolType.Hand;
+            FooterHandBtn.Background = handActive ? activeBg : new SolidColorBrush(Color.FromRgb(20, 23, 29));
+            FooterHandBtn.BorderBrush = handActive ? activeBorder : Brushes.Transparent;
+            FooterHandIcon.Stroke = handActive ? activeBorder : mutedBrush;
+        }
+    }
+
+    private void UpdateDynamicContextRow()
+    {
+        if (!IsInitialized) return;
+        if (_currentTool == ToolType.PenDashed)
+        {
+            NibAngleRow.Visibility = Visibility.Collapsed;
+            DashStyleRow.Visibility = Visibility.Visible;
+            VanishFadeRow.Visibility = Visibility.Collapsed;
+        }
+        else if (_currentTool == ToolType.PenVanishing)
+        {
+            NibAngleRow.Visibility = Visibility.Collapsed;
+            DashStyleRow.Visibility = Visibility.Collapsed;
+            VanishFadeRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NibAngleRow.Visibility = Visibility.Visible;
+            DashStyleRow.Visibility = Visibility.Collapsed;
+            VanishFadeRow.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OrbToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _isOrbOpen = !_isOrbOpen;
+        FloatingToolCard.Visibility = _isOrbOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OrbTabBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string tab) return;
+        _activeOrbTab = tab;
+
+        PensTabPane.Visibility = tab == "pens" ? Visibility.Visible : Visibility.Collapsed;
+        KitsTabPane.Visibility = tab == "kits" ? Visibility.Visible : Visibility.Collapsed;
+        SmartTabPane.Visibility = tab == "smart" ? Visibility.Visible : Visibility.Collapsed;
+
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));
+        var activeFg = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var mutedFg = new SolidColorBrush(Color.FromRgb(166, 176, 194));
+
+        TabPensBtn.Background = tab == "pens" ? activeBg : Brushes.Transparent;
+        TabPensBtn.Foreground = tab == "pens" ? activeFg : mutedFg;
+        TabKitsBtn.Background = tab == "kits" ? activeBg : Brushes.Transparent;
+        TabKitsBtn.Foreground = tab == "kits" ? activeFg : mutedFg;
+        TabSmartBtn.Background = tab == "smart" ? activeBg : Brushes.Transparent;
+        TabSmartBtn.Foreground = tab == "smart" ? activeFg : mutedFg;
+    }
+
+    private void PenGridBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && Enum.TryParse<ToolType>(btn.Tag?.ToString(), out var tool))
+            SetActiveTool(tool);
+    }
+
+    private void FooterHandBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SetActiveTool(_currentTool == ToolType.Hand ? _activePenStyle : ToolType.Hand);
+    }
+
+    private void StreamlineSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        _streamlineSmoothness = e.NewValue;
+        if (StreamlineValueText != null)
+            StreamlineValueText.Text = $"{Math.Round(_streamlineSmoothness)}%";
+    }
+
+    private void NibAngleSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        _nibAngleDeg = e.NewValue;
+        if (NibAngleValueText != null)
+            NibAngleValueText.Text = $"{Math.Round(_nibAngleDeg)}°";
+        if (IsLoaded) ApplyInkAttributes();
+    }
+
+    private void DashPatternBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string pattern) return;
+        _dashPattern = pattern;
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));
+        var activeFg = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var idleBg = new SolidColorBrush(Color.FromRgb(30, 33, 40));
+        var idleFg = new SolidColorBrush(Color.FromRgb(166, 176, 194));
+
+        DashPatternBtn.Background = pattern == "dashed" ? activeBg : idleBg;
+        DashPatternBtn.Foreground = pattern == "dashed" ? activeFg : idleFg;
+        DotPatternBtn.Background = pattern == "dotted" ? activeBg : idleBg;
+        DotPatternBtn.Foreground = pattern == "dotted" ? activeFg : idleFg;
+    }
+
+    private void VanishQuickBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && double.TryParse(btn.Tag?.ToString(), out double sec))
+            VanishFadeSlider.Value = sec;
+    }
+
+    private void VanishFadeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        _vanishFadeSeconds = e.NewValue;
+        if (VanishFadeValueText != null)
+            VanishFadeValueText.Text = $"{Math.Round(_vanishFadeSeconds)}s";
+    }
+
+    private void CardDragHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _isDraggingOrb = true;
+        _orbDragStart = e.GetPosition(RootGrid);
+        CardDragHandle.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void CardDragHandle_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_isDraggingOrb) return;
+        var cur = e.GetPosition(RootGrid);
+        double dx = cur.X - _orbDragStart.X;
+        double dy = cur.Y - _orbDragStart.Y;
+        _orbDragStart = cur;
+
+        double maxLeft = -(RootGrid.ActualWidth - FloatingOrbDock.ActualWidth - 48);
+        double maxUp = -(RootGrid.ActualHeight - FloatingOrbDock.ActualHeight - 50);
+        _orbOffsetX = Math.Clamp(_orbOffsetX + dx, Math.Min(0, maxLeft), 0);
+        _orbOffsetY = Math.Clamp(_orbOffsetY + dy, Math.Min(0, maxUp), 0);
+
+        OrbDragTransform.X = _orbOffsetX;
+        OrbDragTransform.Y = _orbOffsetY;
+    }
+
+    private void CardDragHandle_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDraggingOrb) return;
+        _isDraggingOrb = false;
+        CardDragHandle.ReleaseMouseCapture();
+    }
+
+    private void KitSubtabBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string kit) return;
+        _activeKit = kit;
+        GeoSubPane.Visibility = kit == "geometry" ? Visibility.Visible : Visibility.Collapsed;
+        ChemSubPane.Visibility = kit == "chemistry" ? Visibility.Visible : Visibility.Collapsed;
+
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));
+        var activeFg = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var mutedFg = new SolidColorBrush(Color.FromRgb(166, 176, 194));
+
+        KitGeoBtn.Background = kit == "geometry" ? activeBg : Brushes.Transparent;
+        KitGeoBtn.Foreground = kit == "geometry" ? activeFg : mutedFg;
+        KitChemBtn.Background = kit == "chemistry" ? activeBg : Brushes.Transparent;
+        KitChemBtn.Foreground = kit == "chemistry" ? activeFg : mutedFg;
+    }
+
+    private void GeoToolBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string geo) return;
+        switch (geo)
+        {
+            case "ruler": ToggleRuler(); break;
+            case "protractor": ToggleProtractor(); break;
+            case "compass": ToggleCompass(); break;
+            case "axes": PlaceAxesCentered(); break;
+        }
+    }
+
+    private void PlaceAxesCentered()
+    {
+        Matrix inv = _boardMatrix;
+        inv.Invert();
+        Point center = inv.Transform(new Point(BoardViewport.ActualWidth / 2, BoardViewport.ActualHeight / 2));
+        var shape = new BoardShapeData
+        {
+            ShapeType = ToolType.ShapeAxes,
+            Start = new Point(center.X - 220, center.Y - 160),
+            End = new Point(center.X + 220, center.Y + 160),
+            Color = CurrentPage.Background.IsDark() ? Colors.White : Color.FromRgb(17, 24, 39),
+            StrokeWidth = Math.Max(2.5, _strokeThickness)
         };
-        if (active)
-            btn.BorderBrush = new SolidColorBrush(Color.FromRgb(77, 139, 255));
-        btn.Click += (_, _) => onClick();
-        parent.Children.Add(btn);
+        CurrentPage.Shapes.Add(shape);
+        CurrentPage.RecordCommand(new ShapeAddedCommand(shape));
+        RebuildShapesAndImages();
+        ShowToast("Axes placed on board");
     }
+
+    private void InitChemistryKit()
+    {
+        ChemConditionsPanel.Children.Clear();
+        foreach (var (label, ascii) in ChemistryService.ReactionConditions)
+        {
+            var cond = label;
+            var btn = new Button
+            {
+                Content = label,
+                Background = new SolidColorBrush(Color.FromRgb(20, 23, 29)),
+                Foreground = new SolidColorBrush(Color.FromRgb(245, 242, 235)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(46, 52, 64)),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 3, 7, 3),
+                Margin = new Thickness(0, 0, 4, 4),
+                FontSize = 11,
+                Cursor = Cursors.Hand
+            };
+            btn.Click += (_, _) => PlaceChemFormulaCentered(cond);
+            ChemConditionsPanel.Children.Add(btn);
+        }
+        RebuildChemStencilGrid();
+    }
+
+    private void ChemGroupBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string grp) return;
+        _activeChemGroup = grp;
+
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));
+        var activeFg = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var idleBg = new SolidColorBrush(Color.FromRgb(20, 23, 29));
+        var idleFg = new SolidColorBrush(Color.FromRgb(166, 176, 194));
+
+        ChemTabRingsBtn.Background = grp == "organic" ? activeBg : idleBg;
+        ChemTabRingsBtn.Foreground = grp == "organic" ? activeFg : idleFg;
+        ChemTabArrowsBtn.Background = grp == "arrows" ? activeBg : idleBg;
+        ChemTabArrowsBtn.Foreground = grp == "arrows" ? activeFg : idleFg;
+        ChemTabLabBtn.Background = grp == "lab" ? activeBg : idleBg;
+        ChemTabLabBtn.Foreground = grp == "lab" ? activeFg : idleFg;
+        ChemTabVseprBtn.Background = grp == "vsepr" ? activeBg : idleBg;
+        ChemTabVseprBtn.Foreground = grp == "vsepr" ? activeFg : idleFg;
+
+        RebuildChemStencilGrid();
+    }
+
+    private void RebuildChemStencilGrid()
+    {
+        if (ChemStencilGrid == null) return;
+        ChemStencilGrid.Children.Clear();
+        foreach (var stencil in ChemistryService.Stencils.Where(s => s.Category == _activeChemGroup))
+        {
+            var st = stencil;
+            var btn = new Button
+            {
+                Content = st.Label,
+                Background = new SolidColorBrush(Color.FromRgb(20, 23, 29)),
+                Foreground = new SolidColorBrush(Color.FromRgb(245, 242, 235)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(46, 52, 64)),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 7, 6, 7),
+                Margin = new Thickness(2),
+                FontSize = 11,
+                Cursor = Cursors.Hand
+            };
+            btn.Click += (_, _) =>
+            {
+                Color inkColor = CurrentPage.Background.IsDark() ? Colors.White : Color.FromRgb(17, 24, 39);
+                var (png, w, h) = ChemistryService.RenderStencilPng(st.Id, inkColor);
+                PlaceBoardImageCentered(png, w, h);
+            };
+            ChemStencilGrid.Children.Add(btn);
+        }
+    }
+
+    private void ChemFormulaInput_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ChemFormulaPreview == null) return;
+        ChemFormulaPreview.Text = ChemistryService.FormatFormulaUnicode(ChemFormulaInput.Text);
+    }
+
+    private void PlaceFormulaBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string raw = (ChemFormulaInput.Text ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(raw))
+            PlaceChemFormulaCentered(raw);
+    }
+
+    private void PlaceChemFormulaCentered(string rawFormula)
+    {
+        Color inkColor = CurrentPage.Background.IsDark() ? Colors.White : Color.FromRgb(17, 24, 39);
+        var (png, w, h) = ChemistryService.RenderFormulaPng(rawFormula, inkColor, CurrentPage.Background.IsDark());
+        if (png.Length > 0)
+            PlaceBoardImageCentered(png, w, h);
+    }
+
+    private void OpenPeriodicBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new PeriodicTableWindow { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.SelectedElementToPlace != null)
+        {
+            var (png, w, h) = ChemistryService.RenderElementBadgePng(dlg.SelectedElementToPlace);
+            PlaceBoardImageCentered(png, w, h);
+        }
+    }
+
+    private void PlaceBoardImageCentered(byte[] pngBytes, double w, double h)
+    {
+        Matrix inv = _boardMatrix;
+        inv.Invert();
+        Point center = inv.Transform(new Point(BoardViewport.ActualWidth / 2, BoardViewport.ActualHeight / 2));
+        var img = new BoardImageData
+        {
+            PngBytes = pngBytes,
+            X = SnapCoord(center.X - w / 2),
+            Y = SnapCoord(center.Y - h / 2),
+            Width = w,
+            Height = h
+        };
+        CurrentPage.Images.Add(img);
+        CurrentPage.RecordCommand(new ImageAddedCommand(img));
+        RebuildShapesAndImages();
+    }
+
+    private void SmartHelpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string tag) return;
+        TextBlock target = tag switch
+        {
+            "quickshape" => QuickShapeHelpText,
+            "vanish" => VanishSlidesHelpText,
+            "smartink" => SmartInkHelpText,
+            _ => StickyGridHelpText
+        };
+        target.Visibility = target.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SmartToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton tb || tb.Tag is not string tag) return;
+        bool on = tb.IsChecked == true;
+        switch (tag)
+        {
+            case "quickshape":
+                _quickShapeEnabled = on;
+                break;
+            case "vanish":
+                _vanishSlidesEnabled = on;
+                break;
+            case "smartink":
+                _smartInkMode = on;
+                SmartInkBtn.IsChecked = on;
+                if (!on) SmartInkChip.Visibility = Visibility.Collapsed;
+                break;
+            case "stickygrid":
+                _stickyGridEnabled = on;
+                if (on && CurrentPage.Background != BoardBackground.DottedGrid)
+                {
+                    CurrentPage.Background = BoardBackground.DottedGrid;
+                    ApplyBoardBackground(BoardBackground.DottedGrid);
+                }
+                break;
+        }
+    }
+
+    private void OcrLangBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string code) return;
+        _smartInkService.SelectedLanguageCode = code;
+
+        var activeBg = new SolidColorBrush(Color.FromRgb(40, 53, 77));
+        var activeFg = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var idleBg = new SolidColorBrush(Color.FromRgb(30, 33, 40));
+        var idleFg = new SolidColorBrush(Color.FromRgb(166, 176, 194));
+
+        OcrEnBtn.Background = code == "en-US" ? activeBg : idleBg;
+        OcrEnBtn.Foreground = code == "en-US" ? activeFg : idleFg;
+        OcrMlBtn.Background = code == "ml-IN" ? activeBg : idleBg;
+        OcrMlBtn.Foreground = code == "ml-IN" ? activeFg : idleFg;
+        OcrArBtn.Background = code == "ar-SA" ? activeBg : idleBg;
+        OcrArBtn.Foreground = code == "ar-SA" ? activeFg : idleFg;
+    }
+
+    private void DropStickyNoteBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string hex) return;
+        var color = (Color)ColorConverter.ConvertFromString(hex);
+        PlaceStickyNoteCentered(color);
+    }
+
+    private double SnapCoord(double v) => _stickyGridEnabled ? Math.Round(v / 28.0) * 28.0 : v;
 
     private void PlaceStickyNoteCentered(Color bg)
     {
@@ -710,8 +956,8 @@ public partial class MainWindow : Window
         var data = new BoardTextData
         {
             Text = "Note...",
-            X = center.X - 130,
-            Y = center.Y - 90,
+            X = SnapCoord(center.X - 130),
+            Y = SnapCoord(center.Y - 90),
             Width = 260,
             Height = 180,
             FontSize = 22,
@@ -723,6 +969,8 @@ public partial class MainWindow : Window
         CurrentPage.RecordCommand(new TextAddedCommand(data));
         AddTextControlToCanvas(data, focus: true);
     }
+
+    #endregion
 
     private void CustomColorBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -736,10 +984,14 @@ public partial class MainWindow : Window
         _strokeThickness = e.NewValue;
         if (ThicknessPreviewDot != null)
         {
-            double dotSize = Math.Clamp(_strokeThickness * 0.65, 5, 22);
+            double dotSize = Math.Clamp(_strokeThickness * 0.65, 5, 18);
             ThicknessPreviewDot.Width = dotSize;
             ThicknessPreviewDot.Height = dotSize;
         }
+        if (ThicknessValueText != null)
+            ThicknessValueText.Text = $"{Math.Round(_strokeThickness)}px";
+        if (OrbToggleBtn != null)
+            OrbToggleBtn.Tag = $"{Math.Round(_strokeThickness)}";
         if (IsLoaded) ApplyInkAttributes();
     }
 
@@ -780,20 +1032,32 @@ public partial class MainWindow : Window
         LoadPage(_currentPageIndex);
     }
 
-    #endregion
-
     #region Ink Events, Ruler Snapping, Vanishing Ink & Highlighter Snap
 
     private void BoardInkCanvas_StrokeCollected(object sender, InkCanvasStrokeCollectedEventArgs e)
     {
         if (_suppressStrokeEvents) return;
+        _isInkingNow = false;
+        _quickShapeHoldTimer.Stop();
 
-        // 1. Dashed Pen post-process
-        if (_currentTool == ToolType.PenDashed)
+        var activeStroke = e.Stroke;
+
+        // 0. StreamLine Smoothing
+        if (_streamlineSmoothness > 0 && activeStroke.StylusPoints.Count >= 4)
         {
-            var dashed = BuildDashedStroke(e.Stroke);
+            activeStroke = ApplyStreamlineSmoothing(activeStroke, _streamlineSmoothness / 100.0);
             _suppressStrokeEvents = true;
             CurrentPage.Strokes.Remove(e.Stroke);
+            CurrentPage.Strokes.Add(activeStroke);
+            _suppressStrokeEvents = false;
+        }
+
+        // 1. Dashed / Dotted Pen post-process
+        if (_currentTool == ToolType.PenDashed)
+        {
+            var dashed = BuildDashedStroke(activeStroke, _dashPattern == "dotted");
+            _suppressStrokeEvents = true;
+            CurrentPage.Strokes.Remove(activeStroke);
             foreach (var seg in dashed)
             {
                 CurrentPage.Strokes.Add(seg);
@@ -806,11 +1070,11 @@ public partial class MainWindow : Window
         // 2. Ruler edge-snapping
         if (_rulerVisual != null && _currentTool != ToolType.Highlighter)
         {
-            var snapped = TrySnapStrokeToRuler(e.Stroke);
+            var snapped = TrySnapStrokeToRuler(activeStroke);
             if (snapped != null)
             {
                 _suppressStrokeEvents = true;
-                CurrentPage.Strokes.Remove(e.Stroke);
+                CurrentPage.Strokes.Remove(activeStroke);
                 CurrentPage.Strokes.Add(snapped);
                 _suppressStrokeEvents = false;
                 CurrentPage.RecordCommand(new StrokeAddedCommand(snapped));
@@ -821,11 +1085,11 @@ public partial class MainWindow : Window
         // 3. Highlighter straight-line snap
         if (_currentTool == ToolType.Highlighter && _highlighterSnap)
         {
-            var straightened = TryStraightenHighlighterStroke(e.Stroke);
+            var straightened = TryStraightenHighlighterStroke(activeStroke);
             if (straightened != null)
             {
                 _suppressStrokeEvents = true;
-                CurrentPage.Strokes.Remove(e.Stroke);
+                CurrentPage.Strokes.Remove(activeStroke);
                 CurrentPage.Strokes.Add(straightened);
                 _suppressStrokeEvents = false;
                 CurrentPage.RecordCommand(new StrokeAddedCommand(straightened));
@@ -833,18 +1097,69 @@ public partial class MainWindow : Window
             }
         }
 
-        CurrentPage.RecordCommand(new StrokeAddedCommand(e.Stroke));
+        // 4. QuickShape 450ms hold-to-snap
+        if (_quickShapeEnabled && _quickShapeHeldLongEnough && _currentTool != ToolType.Highlighter && _currentTool != ToolType.PenVanishing)
+        {
+            _quickShapeHeldLongEnough = false;
+            var pts = activeStroke.StylusPoints.Select(sp => sp.ToPoint()).ToList();
+            var recognized = ShapeRecognizer.RecognizeShape(pts);
+            if (recognized != null)
+            {
+                var shape = new BoardShapeData
+                {
+                    ShapeType = recognized.ShapeType,
+                    Start = recognized.Start,
+                    End = recognized.End,
+                    Color = activeStroke.DrawingAttributes.Color,
+                    StrokeWidth = Math.Max(2.5, _strokeThickness)
+                };
+                _suppressStrokeEvents = true;
+                CurrentPage.Strokes.Remove(activeStroke);
+                _suppressStrokeEvents = false;
+                CurrentPage.Shapes.Add(shape);
+                CurrentPage.RecordCommand(new ShapeAddedCommand(shape));
+                RebuildShapesAndImages();
+                return;
+            }
+        }
+        _quickShapeHeldLongEnough = false;
 
-        // 4. Vanishing Ink auto-fade (3.5s)
+        CurrentPage.RecordCommand(new StrokeAddedCommand(activeStroke));
+
+        // 5. Vanishing Ink or Auto-Vanish on Slides (3s laser ink)
+        bool isSlide = !string.IsNullOrEmpty(CurrentPage.PdfSessionId) || CurrentPage.BackgroundImageBytes != null;
         if (_currentTool == ToolType.PenVanishing)
         {
-            _vanishingStrokes.Add((e.Stroke, CurrentPage, DateTime.UtcNow));
+            _vanishingStrokes.Add((activeStroke, CurrentPage, DateTime.UtcNow, _vanishFadeSeconds));
+            if (!_vanishTimer.IsEnabled) _vanishTimer.Start();
+            return;
+        }
+        if (_vanishSlidesEnabled && isSlide)
+        {
+            _vanishingStrokes.Add((activeStroke, CurrentPage, DateTime.UtcNow, 3.0));
             if (!_vanishTimer.IsEnabled) _vanishTimer.Start();
             return;
         }
 
         if (_smartInkMode && _currentTool != ToolType.Highlighter)
-            _ = ConvertStrokesToSmartTextAsync([e.Stroke]);
+            SmartInkChip.Visibility = Visibility.Visible;
+    }
+
+    private static Stroke ApplyStreamlineSmoothing(Stroke src, double factor)
+    {
+        var pts = src.StylusPoints;
+        if (pts.Count < 4) return src;
+        double alpha = Math.Clamp(1.0 - factor * 0.65, 0.25, 1.0);
+        var smoothed = new StylusPointCollection { pts[0] };
+        double sx = pts[0].X, sy = pts[0].Y;
+        for (int i = 1; i < pts.Count - 1; i++)
+        {
+            sx += (pts[i].X - sx) * alpha;
+            sy += (pts[i].Y - sy) * alpha;
+            smoothed.Add(new StylusPoint(sx, sy, pts[i].PressureFactor));
+        }
+        smoothed.Add(pts[^1]);
+        return new Stroke(smoothed, src.DrawingAttributes.Clone());
     }
 
     private void VanishTimer_Tick(object? sender, EventArgs e)
@@ -852,18 +1167,19 @@ public partial class MainWindow : Window
         var now = DateTime.UtcNow;
         for (int i = _vanishingStrokes.Count - 1; i >= 0; i--)
         {
-            var (stroke, page, created) = _vanishingStrokes[i];
+            var (stroke, page, created, fadeSec) = _vanishingStrokes[i];
             double age = (now - created).TotalSeconds;
-            if (age >= 3.5)
+            double fadeStart = Math.Max(0.5, fadeSec * 0.65);
+            if (age >= fadeSec)
             {
                 _suppressStrokeEvents = true;
                 page.Strokes.Remove(stroke);
                 _suppressStrokeEvents = false;
                 _vanishingStrokes.RemoveAt(i);
             }
-            else if (age > 2.2)
+            else if (age > fadeStart)
             {
-                byte alpha = (byte)Math.Clamp((1.0 - (age - 2.2) / 1.3) * 255, 10, 255);
+                byte alpha = (byte)Math.Clamp((1.0 - (age - fadeStart) / Math.Max(0.3, fadeSec - fadeStart)) * 255, 10, 255);
                 var c = stroke.DrawingAttributes.Color;
                 stroke.DrawingAttributes.Color = Color.FromArgb(alpha, c.R, c.G, c.B);
             }
@@ -871,14 +1187,14 @@ public partial class MainWindow : Window
         if (_vanishingStrokes.Count == 0) _vanishTimer.Stop();
     }
 
-    private static List<Stroke> BuildDashedStroke(Stroke src)
+    private static List<Stroke> BuildDashedStroke(Stroke src, bool dotted = false)
     {
         var result = new List<Stroke>();
         var pts = src.StylusPoints;
         if (pts.Count < 2) { result.Add(src); return result; }
 
-        double dashLen = Math.Max(14, src.DrawingAttributes.Width * 3.2);
-        double gapLen = dashLen * 0.75;
+        double dashLen = dotted ? Math.Max(4, src.DrawingAttributes.Width * 0.9) : Math.Max(14, src.DrawingAttributes.Width * 3.2);
+        double gapLen = dotted ? Math.Max(10, src.DrawingAttributes.Width * 2.2) : dashLen * 0.75;
         bool drawing = true;
         double accum = 0;
         var cur = new StylusPointCollection { pts[0] };
@@ -987,6 +1303,59 @@ public partial class MainWindow : Window
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
+
+    private void LassoPasteHereBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        if (sel.Count == 0) return;
+        var bounds = sel.GetBounds();
+        Matrix inv = _boardMatrix;
+        inv.Invert();
+        Point center = inv.Transform(new Point(BoardViewport.ActualWidth / 2, BoardViewport.ActualHeight / 2));
+        var m = new Matrix();
+        m.Translate(center.X - (bounds.X + bounds.Width / 2), center.Y - (bounds.Y + bounds.Height / 2));
+
+        var clones = new StrokeCollection();
+        foreach (var s in sel)
+        {
+            var c = s.Clone();
+            c.Transform(m, false);
+            clones.Add(c);
+        }
+        _suppressStrokeEvents = true;
+        foreach (var c in clones)
+        {
+            CurrentPage.Strokes.Add(c);
+            CurrentPage.RecordCommand(new StrokeAddedCommand(c));
+        }
+        _suppressStrokeEvents = false;
+        BoardInkCanvas.Select(clones);
+    }
+
+    private void LassoSnipPageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = BoardInkCanvas.GetSelectedStrokes();
+        if (sel.Count == 0) return;
+
+        var newPage = new BoardPage { Background = CurrentPage.Background };
+        foreach (var s in sel)
+            newPage.Strokes.Add(s.Clone());
+
+        _pages.Insert(_currentPageIndex + 1, newPage);
+        LoadPage(_currentPageIndex + 1);
+        ShowToast("Snipped selection to new page");
+    }
+
+    private async void SmartConvertChipBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SmartInkChip.Visibility = Visibility.Collapsed;
+        var target = CurrentPage.Strokes.ToList();
+        if (target.Count > 0)
+            await ConvertStrokesToSmartTextAsync(target);
+    }
+
+    private void SmartDismissChipBtn_Click(object sender, RoutedEventArgs e)
+        => SmartInkChip.Visibility = Visibility.Collapsed;
 
     private async void LassoToTextBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1097,8 +1466,7 @@ public partial class MainWindow : Window
             _rulerVisual = CreateRulerVisual();
             GeometryOverlayCanvas.Children.Add(_rulerVisual);
         }
-        GeometryBtn.IsChecked = _rulerVisual != null || _protractorVisual != null;
-        ToolPopover.Visibility = Visibility.Collapsed;
+        UpdateGeometryTileVisuals();
     }
 
     private void ToggleProtractor()
@@ -1113,8 +1481,107 @@ public partial class MainWindow : Window
             _protractorVisual = CreateProtractorVisual();
             GeometryOverlayCanvas.Children.Add(_protractorVisual);
         }
-        GeometryBtn.IsChecked = _rulerVisual != null || _protractorVisual != null;
-        ToolPopover.Visibility = Visibility.Collapsed;
+        UpdateGeometryTileVisuals();
+    }
+
+    private void ToggleCompass()
+    {
+        if (_compassVisual != null)
+        {
+            GeometryOverlayCanvas.Children.Remove(_compassVisual);
+            _compassVisual = null;
+        }
+        else
+        {
+            _compassVisual = CreateCompassVisual();
+            GeometryOverlayCanvas.Children.Add(_compassVisual);
+        }
+        UpdateGeometryTileVisuals();
+    }
+
+    private void UpdateGeometryTileVisuals()
+    {
+        var activeBorder = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var idleBorder = new SolidColorBrush(Color.FromRgb(46, 52, 64));
+        if (GeoRulerBtn != null) GeoRulerBtn.BorderBrush = _rulerVisual != null ? activeBorder : idleBorder;
+        if (GeoProtractorBtn != null) GeoProtractorBtn.BorderBrush = _protractorVisual != null ? activeBorder : idleBorder;
+        if (GeoCompassBtn != null) GeoCompassBtn.BorderBrush = _compassVisual != null ? activeBorder : idleBorder;
+    }
+
+    private Border CreateCompassVisual()
+    {
+        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        var radiusLbl = new TextBlock
+        {
+            Text = $"r = {Math.Round(_compassRadius)}px",
+            Foreground = new SolidColorBrush(Color.FromRgb(245, 242, 235)),
+            FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var slider = new Slider
+        {
+            Width = 140, Minimum = 40, Maximum = 320, Value = _compassRadius, Margin = new Thickness(0, 6, 0, 6)
+        };
+        slider.ValueChanged += (_, ev) =>
+        {
+            _compassRadius = ev.NewValue;
+            radiusLbl.Text = $"r = {Math.Round(_compassRadius)}px";
+        };
+        var drawBtn = new Button
+        {
+            Content = "Draw Circle",
+            Background = new SolidColorBrush(Color.FromRgb(79, 139, 255)),
+            Foreground = Brushes.White, BorderThickness = new Thickness(0),
+            Padding = new Thickness(10, 4, 10, 4), FontSize = 11, FontWeight = FontWeights.SemiBold, Cursor = Cursors.Hand
+        };
+        drawBtn.Click += (_, _) =>
+        {
+            double cx = _compassX + 90;
+            double cy = _compassY + 55;
+            var pts = new StylusPointCollection();
+            for (int deg = 0; deg <= 360; deg += 4)
+            {
+                double rad = deg * Math.PI / 180.0;
+                pts.Add(new StylusPoint(cx + _compassRadius * Math.Cos(rad), cy + _compassRadius * Math.Sin(rad)));
+            }
+            var da = BoardInkCanvas.DefaultDrawingAttributes.Clone();
+            da.Color = _currentColor;
+            var stroke = new Stroke(pts, da);
+            _suppressStrokeEvents = true;
+            CurrentPage.Strokes.Add(stroke);
+            _suppressStrokeEvents = false;
+            CurrentPage.RecordCommand(new StrokeAddedCommand(stroke));
+        };
+        stack.Children.Add(radiusLbl);
+        stack.Children.Add(slider);
+        stack.Children.Add(drawBtn);
+
+        var border = new Border
+        {
+            Width = 180, Height = 110, CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(Color.FromArgb(200, 30, 33, 40)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(79, 139, 255)),
+            BorderThickness = new Thickness(1.5),
+            Cursor = Cursors.SizeAll,
+            Child = stack
+        };
+        Canvas.SetLeft(border, _compassX);
+        Canvas.SetTop(border, _compassY);
+
+        bool dragging = false;
+        Point last = default;
+        border.MouseLeftButtonDown += (_, e) => { dragging = true; last = e.GetPosition(GeometryOverlayCanvas); border.CaptureMouse(); e.Handled = true; };
+        border.MouseMove += (_, e) =>
+        {
+            if (!dragging) return;
+            var cur = e.GetPosition(GeometryOverlayCanvas);
+            _compassX += cur.X - last.X;
+            _compassY += cur.Y - last.Y;
+            Canvas.SetLeft(border, _compassX);
+            Canvas.SetTop(border, _compassY);
+            last = cur;
+        };
+        border.MouseLeftButtonUp += (_, _) => { dragging = false; border.ReleaseMouseCapture(); };
+        return border;
     }
 
     private Border CreateRulerVisual()
@@ -1257,7 +1724,9 @@ public partial class MainWindow : Window
     private void ApplyBoardTransform()
     {
         BoardTransform.Matrix = _boardMatrix;
-        ZoomResetText.Text = $"{Math.Round(_boardMatrix.M11 * 100)}%";
+        string pct = $"{Math.Round(_boardMatrix.M11 * 100)}%";
+        ZoomResetText.Text = pct;
+        if (FooterZoomText != null) FooterZoomText.Text = pct;
         if (BackgroundLayer.Background is DrawingBrush db)
             db.Transform = new MatrixTransform(_boardMatrix);
     }
@@ -1266,12 +1735,21 @@ public partial class MainWindow : Window
 
     private void BoardViewport_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (ToolPopover.Visibility == Visibility.Visible)
-            ToolPopover.Visibility = Visibility.Collapsed;
-
         // Track strokes before stroke/point eraser runs so Undo restores erased strokes
         if ((_currentTool == ToolType.EraserStroke || _currentTool == ToolType.EraserPoint) && e.LeftButton == MouseButtonState.Pressed)
             _pendingErasedStrokes.AddRange(CurrentPage.Strokes);
+
+        if (BoardInkCanvas.EditingMode == InkCanvasEditingMode.Ink && e.LeftButton == MouseButtonState.Pressed)
+        {
+            _isInkingNow = true;
+            _quickShapeHeldLongEnough = false;
+            _lastInkMovePt = e.GetPosition(BoardViewport);
+            if (_quickShapeEnabled)
+            {
+                _quickShapeHoldTimer.Stop();
+                _quickShapeHoldTimer.Start();
+            }
+        }
 
         // Middle mouse, Space+Drag, or Hand tool pans the canvas
         if (e.MiddleButton == MouseButtonState.Pressed ||
@@ -1345,6 +1823,17 @@ public partial class MainWindow : Window
 
     private void BoardViewport_PreviewMouseMove(object sender, MouseEventArgs e)
     {
+        if (_isInkingNow && _quickShapeEnabled)
+        {
+            var pt = e.GetPosition(BoardViewport);
+            if ((pt - _lastInkMovePt).Length > 4.0)
+            {
+                _lastInkMovePt = pt;
+                _quickShapeHoldTimer.Stop();
+                _quickShapeHoldTimer.Start();
+            }
+        }
+
         if (_isPanning)
         {
             Point current = e.GetPosition(BoardViewport);
@@ -1434,12 +1923,33 @@ public partial class MainWindow : Window
 
     private void BoardViewport_PreviewTouchDown(object sender, TouchEventArgs e)
     {
+        var touchPt = e.GetTouchPoint(BoardViewport);
+        // Wide Palm Touch: Palm Eraser or Palm Reject
+        if (!_stylusActive && (touchPt.Bounds.Width > 28 || touchPt.Bounds.Height > 28))
+        {
+            if (_palmEraserEnabled)
+            {
+                Point surfPt = e.GetTouchPoint(BoardSurface).Position;
+                var hit = CurrentPage.Strokes.HitTest(surfPt, 26);
+                if (hit.Count > 0)
+                {
+                    _suppressStrokeEvents = true;
+                    foreach (var s in hit) CurrentPage.Strokes.Remove(s);
+                    _suppressStrokeEvents = false;
+                    CurrentPage.RecordCommand(new StrokesReplacedCommand(hit.ToList(), []));
+                }
+            }
+            BoardInkCanvas.EditingMode = InkCanvasEditingMode.None;
+            e.Handled = true;
+            return;
+        }
+
         if (_touchLocked && !_stylusActive)
         {
             BoardInkCanvas.EditingMode = InkCanvasEditingMode.None;
         }
 
-        var pt = e.GetTouchPoint(BoardViewport).Position;
+        var pt = touchPt.Position;
         _activeTouches[e.TouchDevice.Id] = pt;
 
         if (_activeTouches.Count >= 2)
@@ -1621,23 +2131,286 @@ public partial class MainWindow : Window
     {
         _isLightToolbar = !_isLightToolbar;
         var bg = _isLightToolbar
+            ? new SolidColorBrush(Color.FromArgb(245, 244, 241, 234))
+            : new SolidColorBrush(Color.FromRgb(30, 33, 40)); // #1E2128
+        var pillBg = _isLightToolbar
             ? new SolidColorBrush(Color.FromArgb(242, 244, 241, 234))
             : new SolidColorBrush(Color.FromArgb(238, 27, 30, 37));
         var border = _isLightToolbar
             ? new SolidColorBrush(Color.FromRgb(201, 195, 182))
-            : new SolidColorBrush(Color.FromRgb(58, 65, 80));
+            : new SolidColorBrush(Color.FromRgb(46, 52, 64));
 
-        BottomBar.Background = bg;
-        BottomBar.BorderBrush = border;
-        PageNavPill.Background = bg;
+        FloatingToolCard.Background = bg;
+        FloatingToolCard.BorderBrush = border;
+        PageNavPill.Background = pillBg;
         PageNavPill.BorderBrush = border;
-        ZoomPill.Background = bg;
+        ZoomPill.Background = pillBg;
         ZoomPill.BorderBrush = border;
-        QuickActionPill.Background = bg;
+        QuickActionPill.Background = pillBg;
         QuickActionPill.BorderBrush = border;
-        WindowControlPill.Background = bg;
+        WindowControlPill.Background = pillBg;
         WindowControlPill.BorderBrush = border;
-        ThemeToggleBtn.Content = _isLightToolbar ? "Light" : "Dark";
+        ThemeToggleBtn.Content = _isLightToolbar ? LocalizationService.T("lightMode") : LocalizationService.T("darkMode");
+    }
+
+    private void PalmActionBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _palmEraserEnabled = !_palmEraserEnabled;
+        PalmActionBtn.Content = _palmEraserEnabled
+            ? LocalizationService.T("palmEraser")
+            : LocalizationService.T("palmReject");
+    }
+
+    private void LanguageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string lang) return;
+        LocalizationService.SetLanguage(lang);
+
+        var activeBorder = new SolidColorBrush(Color.FromRgb(79, 139, 255));
+        var idleBorder = new SolidColorBrush(Color.FromRgb(58, 65, 80));
+        LangEnBtn.BorderBrush = lang == "en" ? activeBorder : idleBorder;
+        LangMlBtn.BorderBrush = lang == "ml" ? activeBorder : idleBorder;
+        LangArBtn.BorderBrush = lang == "ar" ? activeBorder : idleBorder;
+
+        ApplyLocalization();
+    }
+
+    private void ApplyLocalization()
+    {
+        var flow = LocalizationService.GetFlowDirection();
+        SlideDrawer.FlowDirection = flow;
+        FloatingToolCard.FlowDirection = flow;
+
+        TabPensBtn.Content = LocalizationService.T("tabPens");
+        TabKitsBtn.Content = LocalizationService.T("tabKits");
+        TabSmartBtn.Content = LocalizationService.T("tabSmart");
+
+        LblToolTechnical.Text = LocalizationService.T("toolTechnical");
+        LblToolFountain.Text = LocalizationService.T("toolCalligraphy");
+        LblToolChalk.Text = LocalizationService.T("toolChalk");
+        LblToolPencil.Text = LocalizationService.T("toolPencil");
+        LblToolMarker.Text = LocalizationService.T("toolMarker");
+        LblToolDashed.Text = LocalizationService.T("toolDashed");
+        LblToolHighlight.Text = LocalizationService.T("toolHighlighter");
+        LblToolVanish.Text = LocalizationService.T("toolVanishing");
+
+        LblStrokeSize.Text = LocalizationService.T("strokeSize");
+        LblSmooth.Text = LocalizationService.T("streamline");
+        LblNibAngle.Text = LocalizationService.T("nibAngle");
+        LblPattern.Text = LocalizationService.T("lineStyle");
+        DashPatternBtn.Content = LocalizationService.T("styleDashed");
+        DotPatternBtn.Content = LocalizationService.T("styleDotted");
+        LblFade.Text = LocalizationService.T("vanishFade");
+
+        KitGeoBtn.Content = LocalizationService.T("kitGeometry");
+        KitChemBtn.Content = LocalizationService.T("kitChemistry");
+        LblGeoRuler.Text = LocalizationService.T("geoRuler");
+        LblGeoProtractor.Text = LocalizationService.T("geoProtractor");
+        LblGeoCompass.Text = LocalizationService.T("geoCompass");
+        LblGeoAxes.Text = LocalizationService.T("geoAxes");
+        LblGeoHint.Text = LocalizationService.T("geoHint");
+        PlaceFormulaBtn.Content = LocalizationService.T("placeShort");
+        LblOpenPeriodic.Text = LocalizationService.T("openPeriodic");
+        ChemTabRingsBtn.Content = LocalizationService.T("chemRings");
+        ChemTabArrowsBtn.Content = LocalizationService.T("chemArrows");
+        ChemTabLabBtn.Content = LocalizationService.T("chemLab");
+        ChemTabVseprBtn.Content = LocalizationService.T("chemVsepr");
+
+        LblSmartQuickShape.Text = LocalizationService.T("smartQuickShape");
+        QuickShapeHelpText.Text = LocalizationService.T("smartQuickShapeDesc");
+        LblSmartVanishSlides.Text = LocalizationService.T("smartVanishSlides");
+        VanishSlidesHelpText.Text = LocalizationService.T("smartVanishSlidesDesc");
+        LblSmartInk.Text = LocalizationService.T("smartInkRec");
+        SmartInkHelpText.Text = LocalizationService.T("smartInkRecDesc");
+        LblSmartStickyGrid.Text = LocalizationService.T("smartStickyGrid");
+        StickyGridHelpText.Text = LocalizationService.T("smartStickyGridDesc");
+        LblDropNote.Text = LocalizationService.T("addStickyNote");
+
+        LassoPasteHereBtn.Content = LocalizationService.T("lassoPasteHere");
+        LassoToTextBtn.Content = LocalizationService.T("lassoToText");
+        LassoSnipPageBtn.Content = LocalizationService.T("lassoNewPage");
+        SmartConvertChipBtn.Content = LocalizationService.T("convertToText");
+
+        LblDrawerFiles.Text = LocalizationService.T("files");
+        DrawerOpenCboardBtn.Content = LocalizationService.T("openProject");
+        DrawerSaveCboardBtn.Content = LocalizationService.T("saveProject");
+        DrawerImportBtn.Content = LocalizationService.T("importImage");
+        DrawerExportPdfBtn.Content = LocalizationService.T("exportPdf");
+        DrawerShareBtn.Content = LocalizationService.T("shareBoard");
+        DrawerNewBtn.Content = LocalizationService.T("newBoard");
+        LblRecentFiles.Text = LocalizationService.T("recentFiles");
+        LblBoardBg.Text = LocalizationService.T("boardBackground");
+        LblPreferences.Text = LocalizationService.T("preferences");
+        LblThemePref.Text = LocalizationService.T("appearance");
+        ThemeToggleBtn.Content = _isLightToolbar ? LocalizationService.T("lightMode") : LocalizationService.T("darkMode");
+        LblPalmTouch.Text = LocalizationService.T("palmAction");
+        PalmActionBtn.Content = _palmEraserEnabled ? LocalizationService.T("palmEraser") : LocalizationService.T("palmReject");
+        LblTouchDraw.Text = LocalizationService.T("touchDraw");
+        LblHighlighterSnap.Text = LocalizationService.T("highlighterSnap");
+        LblLanguage.Text = LocalizationService.T("language");
+        LblPages.Text = LocalizationService.T("pages");
+
+        RecoveryPromptText.Text = LocalizationService.T("recoveryPrompt");
+        RecoveryRestoreBtn.Content = LocalizationService.T("restore");
+        RecoveryDismissBtn.Content = LocalizationService.T("dismiss");
+    }
+
+    private async void OpenCboardBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseDrawer();
+        var dlg = new OpenFileDialog
+        {
+            Title = "Open Captnz Board Project",
+            Filter = "Captnz Board Project (*.cboard)|*.cboard|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        await LoadCboardFileAsync(dlg.FileName);
+    }
+
+    private async Task LoadCboardFileAsync(string path)
+    {
+        ShowToast("Opening project...");
+        try
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(path);
+            var (pages, curIdx, sessions) = await CboardProjectService.DeserializeProjectAsync(bytes);
+            _pages.Clear();
+            _pages.AddRange(pages);
+            foreach (var kv in sessions) _pdfSessions[kv.Key] = kv.Value;
+            _currentCboardPath = path;
+            CboardProjectService.AddRecentFile(path, "cboard");
+            RefreshRecentFilesList();
+            LoadPage(Math.Clamp(curIdx, 0, _pages.Count - 1));
+            ShowToast("Project loaded!");
+            await Task.Delay(1200);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Failed to open .cboard project: {ex.Message}", "Open Project", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            HideToast();
+        }
+    }
+
+    private async void SaveCboardBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CloseDrawer();
+        var dlg = new SaveFileDialog
+        {
+            Title = "Save Captnz Board Project",
+            Filter = "Captnz Board Project (*.cboard)|*.cboard",
+            FileName = string.IsNullOrEmpty(_currentCboardPath)
+                ? $"Captnz_Board_{DateTime.Now:yyyyMMdd_HHmm}.cboard"
+                : System.IO.Path.GetFileName(_currentCboardPath)
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        ShowToast("Saving .cboard project...");
+        try
+        {
+            byte[] data = CboardProjectService.SerializeProject(_pages, _currentPageIndex, _pdfSessions);
+            await File.WriteAllBytesAsync(dlg.FileName, data);
+            _currentCboardPath = dlg.FileName;
+            CboardProjectService.AddRecentFile(dlg.FileName, "cboard");
+            CboardProjectService.ClearRecovery();
+            RefreshRecentFilesList();
+            ShowToast("Project saved!");
+            await Task.Delay(1200);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Failed to save project: {ex.Message}", "Save Project", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            HideToast();
+        }
+    }
+
+    private void RecentFilesToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RecentFilesList.Visibility = RecentFilesList.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void RefreshRecentFilesList()
+    {
+        var items = CboardProjectService.LoadRecentFiles();
+        RecentCountBadge.Text = items.Count.ToString();
+        RecentFilesList.Children.Clear();
+        if (items.Count == 0)
+        {
+            RecentFilesList.Children.Add(new TextBlock
+            {
+                Text = LocalizationService.T("noRecentFiles"),
+                Foreground = new SolidColorBrush(Color.FromRgb(166, 176, 194)),
+                FontSize = 11.5, Margin = new Thickness(4, 2, 0, 2)
+            });
+            return;
+        }
+
+        foreach (var entry in items)
+        {
+            var ent = entry;
+            var btn = new Button
+            {
+                Style = (Style)FindResource("DrawerActionBtnStyle"),
+                Content = $"{ent.Name} ({ent.Kind.ToUpperInvariant()})",
+                Margin = new Thickness(0, 0, 0, 4),
+                Padding = new Thickness(10, 6, 10, 6),
+                FontSize = 11.5
+            };
+            btn.Click += async (_, _) =>
+            {
+                CloseDrawer();
+                if (!File.Exists(ent.Path))
+                {
+                    ShowToast("File not found on disk");
+                    await Task.Delay(1400);
+                    HideToast();
+                    return;
+                }
+                if (ent.Kind == "cboard") await LoadCboardFileAsync(ent.Path);
+                else if (ent.Kind == "pdf") await OpenPdfLazilyAsync(ent.Path);
+            };
+            RecentFilesList.Children.Add(btn);
+        }
+    }
+
+    private void CheckStartupRecovery()
+    {
+        if (CboardProjectService.HasRecoveryFile())
+            RecoveryBanner.Visibility = Visibility.Visible;
+    }
+
+    private async void RecoveryRestoreBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RecoveryBanner.Visibility = Visibility.Collapsed;
+        if (File.Exists(CboardProjectService.RecoveryFilePath))
+            await LoadCboardFileAsync(CboardProjectService.RecoveryFilePath);
+    }
+
+    private void RecoveryDismissBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RecoveryBanner.Visibility = Visibility.Collapsed;
+        CboardProjectService.ClearRecovery();
+    }
+
+    private Task AutosaveRecoveryAsync()
+    {
+        bool hasContent = _pages.Count > 1 || CurrentPage.Strokes.Count > 0 ||
+                          CurrentPage.Shapes.Count > 0 || CurrentPage.Texts.Count > 0 ||
+                          CurrentPage.Images.Count > 0;
+        if (!hasContent) return Task.CompletedTask;
+
+        return Task.Run(() =>
+        {
+            try { CboardProjectService.SaveRecovery(_pages, _currentPageIndex, _pdfSessions); }
+            catch { }
+        });
     }
 
     private void MinimizeWinBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -1724,6 +2497,9 @@ public partial class MainWindow : Window
         try
         {
             var session = await PdfImportService.OpenSessionAsync(pdfPath);
+            _pdfSessions[session.Id] = session;
+            CboardProjectService.AddRecentFile(pdfPath, "pdf");
+            RefreshRecentFilesList();
             var newPages = new List<BoardPage>();
             for (uint i = 0; i < session.PageCount; i++)
             {
@@ -1807,7 +2583,16 @@ public partial class MainWindow : Window
             var shareResult = await HybridShareService.SharePdfAsync(tempPdf);
             HideToast();
 
-            var qrWin = new QrShareWindow(shareResult) { Owner = this };
+            string initialText = string.Join(Environment.NewLine,
+                CurrentPage.Texts.Select(t => t.Text).Where(s => !string.IsNullOrWhiteSpace(s)));
+
+            var qrWin = new QrShareWindow(
+                shareResult,
+                tempPdf,
+                initialText,
+                () => ExportPdfBtn_Click(this, new RoutedEventArgs()),
+                () => SaveCboardBtn_Click(this, new RoutedEventArgs()))
+            { Owner = this };
             qrWin.ShowDialog();
         }
         catch (Exception ex)

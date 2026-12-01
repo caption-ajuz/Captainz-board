@@ -18,9 +18,9 @@
     <Product>Captnz Board</Product>
     <Company>Captnz</Company>
     <Description>Captnz Board — Zero-latency Native Windows Ink 4K Interactive Whiteboard</Description>
-    <Version>1.1.1</Version>
-    <AssemblyVersion>1.1.1.0</AssemblyVersion>
-    <FileVersion>1.1.1.0</FileVersion>
+    <Version>1.1.2</Version>
+    <AssemblyVersion>1.1.2.0</AssemblyVersion>
+    <FileVersion>1.1.2.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
