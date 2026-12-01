@@ -78,19 +78,19 @@
                 <!-- Interactive Text Boxes & Sticky Notes -->
                 <Canvas x:Name="TextOverlayCanvas"
                         Width="12000" Height="12000"
-                        Background="Transparent"
+                        Background="{x:Null}"
                         IsHitTestVisible="True"/>
 
                 <!-- Geometry Overlay (Ruler, Protractor, Compass) -->
                 <Canvas x:Name="GeometryOverlayCanvas"
                         Width="12000" Height="12000"
-                        Background="Transparent"
+                        Background="{x:Null}"
                         IsHitTestVisible="True"/>
 
                 <!-- Laser Pointer & Active Shape Preview -->
                 <Canvas x:Name="LaserCanvas"
                         Width="12000" Height="12000"
-                        Background="Transparent"
+                        Background="{x:Null}"
                         IsHitTestVisible="False"/>
             </Grid>
         </Grid>

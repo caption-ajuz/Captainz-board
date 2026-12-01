@@ -1448,6 +1448,8 @@ if (isNativeWpf) {
       }
     } else if (msg.type === 'show-toast') {
       showToast(msg.text || '', msg.duration || 2200);
+    } else if (msg.type === 'close-orb') {
+      orb?.close();
     } else if (msg.type === 'geometry-state') {
       orb?.setGeometryToolState(msg.tool, Boolean(msg.active));
     } else if (msg.type === 'update-available') {

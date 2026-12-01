@@ -2817,3 +2817,8 @@ html.native-hud-mode #lasso-actions,
 html.native-hud-mode #smart-ink-chip {
   pointer-events: auto !important;
 }
+
+/* Prevent scale-in animation from transiently clipping Win32 SetWindowRgn on open */
+html.native-hud-mode .orb-panel {
+  animation: none !important;
+}

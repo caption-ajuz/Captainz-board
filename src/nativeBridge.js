@@ -137,12 +137,13 @@ export function initHudRectTracker() {
   });
   document.addEventListener('pointerup', scheduleSend);
 
-  // Re-send hud-rects immediately whenever orb toggle, hamburger, or modal triggers are clicked
+  // Re-send hud-rects after orb toggle, hamburger, or modal triggers update DOM state
   for (const id of ['btn-orb-toggle', 'btn-hamburger']) {
     document.getElementById(id)?.addEventListener('click', () => {
-      sendNow();
+      requestAnimationFrame(sendNow);
       setTimeout(sendNow, 60);
       setTimeout(sendNow, 250);
+      setTimeout(sendNow, 320);
     });
   }
 

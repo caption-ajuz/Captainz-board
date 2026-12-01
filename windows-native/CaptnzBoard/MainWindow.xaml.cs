@@ -102,6 +102,7 @@ public partial class MainWindow : Window
     private Point _initialPinchCenter;
     private Matrix _initialPinchMatrix;
     private bool _isPinching;
+    private bool _isPalmErasing;
     private bool _stylusActive;
     private InkCanvasEditingMode _savedInkMode = InkCanvasEditingMode.Ink;
 
@@ -1831,21 +1832,33 @@ public partial class MainWindow : Window
         PostToHud(new { type = "sync-state", zoomScale = _boardMatrix.M11 });
     }
 
+    private static bool IsDescendantOf(DependencyObject? source, DependencyObject ancestor)
+    {
+        while (source != null)
+        {
+            if (ReferenceEquals(source, ancestor)) return true;
+            source = source is Visual || source is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
+        return false;
+    }
+
     private void BoardViewport_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if ((_currentTool == ToolType.EraserStroke || _currentTool == ToolType.EraserPoint) && e.LeftButton == MouseButtonState.Pressed)
-            _pendingErasedStrokes.AddRange(CurrentPage.Strokes);
+        PostToHud(new { type = "close-orb" });
 
-        if (BoardInkCanvas.EditingMode == InkCanvasEditingMode.Ink && e.LeftButton == MouseButtonState.Pressed)
+        // Let interactive text boxes, sticky notes, and geometry tools handle their own input
+        if (e.OriginalSource is DependencyObject src &&
+            (IsDescendantOf(src, TextOverlayCanvas) || IsDescendantOf(src, GeometryOverlayCanvas)))
         {
-            _isInkingNow = true;
-            _quickShapeHeldLongEnough = false;
-            _lastInkMovePt = e.GetPosition(BoardViewport);
-            if (_quickShapeEnabled)
-            {
-                _quickShapeHoldTimer.Stop();
-                _quickShapeHoldTimer.Start();
-            }
+            return;
+        }
+
+        // Restore active editing mode when using a real mouse after touch-lock or palm-eraser
+        if (e.StylusDevice == null && !_isPinching && !_isPalmErasing && BoardInkCanvas.EditingMode != _savedInkMode)
+        {
+            BoardInkCanvas.EditingMode = _savedInkMode;
         }
 
         if (e.MiddleButton == MouseButtonState.Pressed ||
@@ -1868,6 +1881,25 @@ public partial class MainWindow : Window
             if (!_laserTimer.IsEnabled) _laserTimer.Start();
             BoardViewport.CaptureMouse();
             e.Handled = true;
+            return;
+        }
+
+        if (_currentTool == ToolType.EraserStroke || _currentTool == ToolType.EraserPoint)
+        {
+            _pendingErasedStrokes.Clear();
+            _pendingErasedStrokes.AddRange(CurrentPage.Strokes);
+        }
+
+        if (BoardInkCanvas.EditingMode == InkCanvasEditingMode.Ink)
+        {
+            _isInkingNow = true;
+            _quickShapeHeldLongEnough = false;
+            _lastInkMovePt = e.GetPosition(BoardViewport);
+            if (_quickShapeEnabled)
+            {
+                _quickShapeHoldTimer.Stop();
+                _quickShapeHoldTimer.Start();
+            }
         }
     }
 
@@ -1934,6 +1966,14 @@ public partial class MainWindow : Window
 
     private void BoardViewport_PreviewTouchDown(object sender, TouchEventArgs e)
     {
+        PostToHud(new { type = "close-orb" });
+
+        if (e.OriginalSource is DependencyObject src &&
+            (IsDescendantOf(src, TextOverlayCanvas) || IsDescendantOf(src, GeometryOverlayCanvas)))
+        {
+            return;
+        }
+
         var tp = e.GetTouchPoint(BoardViewport);
         bool isWidePalm = tp.Bounds.Width > 32 || tp.Bounds.Height > 32;
 
@@ -1941,7 +1981,9 @@ public partial class MainWindow : Window
         {
             if (_palmEraserMode)
             {
-                _savedInkMode = BoardInkCanvas.EditingMode;
+                _isPalmErasing = true;
+                _pendingErasedStrokes.Clear();
+                _pendingErasedStrokes.AddRange(CurrentPage.Strokes);
                 BoardInkCanvas.EditingMode = InkCanvasEditingMode.EraseByStroke;
                 return;
             }
@@ -1959,7 +2001,6 @@ public partial class MainWindow : Window
         {
             _panTouchId = null;
             _isPinching = true;
-            _savedInkMode = BoardInkCanvas.EditingMode;
             BoardInkCanvas.EditingMode = InkCanvasEditingMode.None;
 
             var pts = _activeTouches.Values.Take(2).ToArray();
@@ -2018,10 +2059,19 @@ public partial class MainWindow : Window
             _panTouchId = null;
             e.Handled = true;
         }
+        if (_isPalmErasing)
+        {
+            _isPalmErasing = false;
+            BoardInkCanvas.EditingMode = _savedInkMode;
+        }
         if (_isPinching && _activeTouches.Count < 2)
         {
             _isPinching = false;
             SetActiveTool(_currentTool);
+        }
+        else if (_activeTouches.Count == 0 && !_isPinching && !_isPalmErasing && BoardInkCanvas.EditingMode != _savedInkMode)
+        {
+            BoardInkCanvas.EditingMode = _savedInkMode;
         }
     }
 
