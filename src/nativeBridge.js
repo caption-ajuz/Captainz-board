@@ -19,21 +19,32 @@ function isElementVisible(el) {
   if (!el) return false;
   if (el.classList.contains('hidden')) return false;
   const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
   return true;
 }
 
 export function collectHudRects() {
   const rects = [];
+  const dpr = window.devicePixelRatio || 1;
   const addEl = (el) => {
     if (!isElementVisible(el)) return;
     const r = el.getBoundingClientRect();
-    if (r.width <= 1 || r.height <= 1) return;
+    const left = Math.floor(r.left * dpr);
+    const top = Math.floor(r.top * dpr);
+    const right = Math.ceil(r.right * dpr);
+    const bottom = Math.ceil(r.bottom * dpr);
+    const w = right - left;
+    const h = bottom - top;
+    if (w <= 1 || h <= 1) return;
     rects.push({
-      x: Math.floor(r.left),
-      y: Math.floor(r.top),
-      w: Math.ceil(r.width),
-      h: Math.ceil(r.height),
+      left,
+      top,
+      right,
+      bottom,
+      x: left,
+      y: top,
+      w,
+      h,
     });
   };
 
@@ -41,7 +52,9 @@ export function collectHudRects() {
   for (const id of ['periodic-modal-backdrop', 'share-modal-backdrop', 'update-modal-backdrop', 'drawer-backdrop']) {
     const el = document.getElementById(id);
     if (isElementVisible(el)) {
-      rects.push({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+      const right = Math.ceil(window.innerWidth * dpr);
+      const bottom = Math.ceil(window.innerHeight * dpr);
+      rects.push({ left: 0, top: 0, right, bottom, x: 0, y: 0, w: right, h: bottom });
       return rects;
     }
   }
@@ -117,11 +130,21 @@ export function initHudRectTracker() {
   }
 
   window.addEventListener('resize', scheduleSend);
-  window.addEventListener('transitionend', scheduleSend);
+  window.addEventListener('transitionend', sendNow);
+  window.addEventListener('animationend', sendNow);
   document.addEventListener('pointermove', (e) => {
     if (e.buttons > 0) scheduleSend();
   });
   document.addEventListener('pointerup', scheduleSend);
+
+  // Re-send hud-rects immediately whenever orb toggle, hamburger, or modal triggers are clicked
+  for (const id of ['btn-orb-toggle', 'btn-hamburger']) {
+    document.getElementById(id)?.addEventListener('click', () => {
+      sendNow();
+      setTimeout(sendNow, 60);
+      setTimeout(sendNow, 250);
+    });
+  }
 
   setTimeout(sendNow, 50);
   setTimeout(sendNow, 250);

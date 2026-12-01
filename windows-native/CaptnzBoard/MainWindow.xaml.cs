@@ -94,6 +94,7 @@ public partial class MainWindow : Window
     private Matrix _boardMatrix = Matrix.Identity;
     private bool _isPanning;
     private Point _lastPanPoint;
+    private int? _panTouchId;
 
     // Multi-touch pinch/pan & palm rejection
     private readonly Dictionary<int, Point> _activeTouches = new();
@@ -281,13 +282,32 @@ public partial class MainWindow : Window
         {
             foreach (var r in rectsElement.EnumerateArray())
             {
-                int x = (int)Math.Floor(r.GetProperty("x").GetDouble() * scale) - pad;
-                int y = (int)Math.Floor(r.GetProperty("y").GetDouble() * scale) - pad;
-                int w = (int)Math.Ceiling(r.GetProperty("w").GetDouble() * scale) + pad * 2;
-                int h = (int)Math.Ceiling(r.GetProperty("h").GetDouble() * scale) + pad * 2;
-                if (w <= 0 || h <= 0) continue;
+                int x1, y1, x2, y2;
+                if (r.TryGetProperty("left", out var leftProp) &&
+                    r.TryGetProperty("top", out var topProp) &&
+                    r.TryGetProperty("right", out var rightProp) &&
+                    r.TryGetProperty("bottom", out var bottomProp))
+                {
+                    // Already scaled by window.devicePixelRatio in nativeBridge.js
+                    x1 = (int)Math.Floor(leftProp.GetDouble()) - pad;
+                    y1 = (int)Math.Floor(topProp.GetDouble()) - pad;
+                    x2 = (int)Math.Ceiling(rightProp.GetDouble()) + pad;
+                    y2 = (int)Math.Ceiling(bottomProp.GetDouble()) + pad;
+                }
+                else
+                {
+                    int x = (int)Math.Floor(r.GetProperty("x").GetDouble() * scale) - pad;
+                    int y = (int)Math.Floor(r.GetProperty("y").GetDouble() * scale) - pad;
+                    int w = (int)Math.Ceiling(r.GetProperty("w").GetDouble() * scale) + pad * 2;
+                    int h = (int)Math.Ceiling(r.GetProperty("h").GetDouble() * scale) + pad * 2;
+                    x1 = x;
+                    y1 = y;
+                    x2 = x + w;
+                    y2 = y + h;
+                }
+                if (x2 <= x1 || y2 <= y1) continue;
 
-                IntPtr itemRgn = CreateRectRgn(x, y, x + w, y + h);
+                IntPtr itemRgn = CreateRectRgn(x1, y1, x2, y2);
                 CombineRgn(totalRgn, totalRgn, itemRgn, RGN_OR);
                 DeleteObject(itemRgn);
             }
@@ -377,6 +397,7 @@ public partial class MainWindow : Window
                     SyncHudState();
                     break;
 
+                case "select-tool":
                 case "set-tool":
                     if (root.TryGetProperty("tool", out var tProp))
                         SetActiveTool(MapWebToTool(tProp.GetString() ?? "calligraphy"));
@@ -1936,6 +1957,7 @@ public partial class MainWindow : Window
 
         if (_activeTouches.Count >= 2)
         {
+            _panTouchId = null;
             _isPinching = true;
             _savedInkMode = BoardInkCanvas.EditingMode;
             BoardInkCanvas.EditingMode = InkCanvasEditingMode.None;
@@ -1946,12 +1968,19 @@ public partial class MainWindow : Window
             _initialPinchMatrix = _boardMatrix;
             e.Handled = true;
         }
+        else if (_currentTool == ToolType.Hand && _activeTouches.Count == 1 && !_stylusActive)
+        {
+            _panTouchId = e.TouchDevice.Id;
+            _lastPanPoint = tp.Position;
+            e.Handled = true;
+        }
     }
 
     private void BoardViewport_PreviewTouchMove(object sender, TouchEventArgs e)
     {
         if (!_activeTouches.ContainsKey(e.TouchDevice.Id)) return;
-        _activeTouches[e.TouchDevice.Id] = e.GetTouchPoint(BoardViewport).Position;
+        Point curPos = e.GetTouchPoint(BoardViewport).Position;
+        _activeTouches[e.TouchDevice.Id] = curPos;
 
         if (_isPinching && _activeTouches.Count >= 2)
         {
@@ -1971,11 +2000,24 @@ public partial class MainWindow : Window
             ApplyBoardTransform();
             e.Handled = true;
         }
+        else if (_panTouchId == e.TouchDevice.Id && _currentTool == ToolType.Hand && _activeTouches.Count == 1)
+        {
+            var delta = curPos - _lastPanPoint;
+            _boardMatrix.Translate(delta.X, delta.Y);
+            ApplyBoardTransform();
+            _lastPanPoint = curPos;
+            e.Handled = true;
+        }
     }
 
     private void BoardViewport_PreviewTouchUp(object sender, TouchEventArgs e)
     {
         _activeTouches.Remove(e.TouchDevice.Id);
+        if (_panTouchId == e.TouchDevice.Id)
+        {
+            _panTouchId = null;
+            e.Handled = true;
+        }
         if (_isPinching && _activeTouches.Count < 2)
         {
             _isPinching = false;

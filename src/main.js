@@ -101,7 +101,7 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.1.3';
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip
 const smartInkChipEl = document.getElementById('smart-ink-chip');
@@ -551,7 +551,7 @@ function getKitStrokeColor() {
 orb = new FloatingOrb({
   onToolChange: (tool) => {
     if (isNativeWpf) {
-      postToNative('set-tool', { tool });
+      postToNative('select-tool', { tool });
       return;
     }
     lassoTool.clearSelection();

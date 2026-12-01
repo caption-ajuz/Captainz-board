@@ -51,9 +51,11 @@ export function makeDraggable(
 
   target.addEventListener('pointerdown', (e) => {
     if (e.button === 2) return;
-    // Do not start dragging from sliders, inputs, or the expanded orb panel
+    if (handleSelector && !e.target.closest(handleSelector)) return;
+    // Do not start dragging from sliders, inputs, tool buttons, or the expanded orb panel
     if (
       e.target.closest('.orb-panel') ||
+      e.target.closest('.tool-btn') ||
       e.target.tagName === 'INPUT' ||
       e.target.tagName === 'SELECT' ||
       e.target.tagName === 'TEXTAREA'
@@ -99,8 +101,11 @@ export function makeDraggable(
     el.classList.remove('is-dragging');
 
     if (moved) {
-      // Suppress the synthetic click event immediately after a drag (> DRAG_THRESHOLD)
+      // Suppress the synthetic click event immediately after a drag (> DRAG_THRESHOLD),
+      // but never intercept clicks on .tool-btn or inside .orb-panel
       const suppressClick = (clickEv) => {
+        if (clickEv.target.closest('.orb-panel') || clickEv.target.closest('.tool-btn')) return;
+        if (handleSelector && !clickEv.target.closest(handleSelector)) return;
         clickEv.stopImmediatePropagation();
         clickEv.preventDefault();
       };
