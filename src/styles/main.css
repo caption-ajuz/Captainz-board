@@ -2793,3 +2793,27 @@ input:focus-visible,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==================== Native WPF + WebView2 Transparent HUD Mode ==================== */
+html.native-hud-mode,
+html.native-hud-mode body,
+html.native-hud-mode #board-viewport {
+  background: transparent !important;
+}
+
+html.native-hud-mode #board-viewport {
+  pointer-events: none !important;
+}
+
+html.native-hud-mode #bg-canvas,
+html.native-hud-mode #ink-preview-layer,
+html.native-hud-mode #active-canvas,
+html.native-hud-mode #stamp-layer,
+html.native-hud-mode #geometry-layer {
+  display: none !important;
+}
+
+html.native-hud-mode #lasso-actions,
+html.native-hud-mode #smart-ink-chip {
+  pointer-events: auto !important;
+}

@@ -6,6 +6,7 @@
  */
 
 import './styles/main.css';
+import { isNativeWpf, postToNative, initHudRectTracker } from './nativeBridge.js';
 import { applyLanguage, getLanguage, t } from './i18n/translations.js';
 import { getOptimalDpr, InkEngine } from './engine/inkEngine.js';
 import { GestureManager } from './engine/gestureManager.js';
@@ -90,6 +91,9 @@ function resizeCanvases() {
 }
 
 resizeCanvases();
+if (isNativeWpf) {
+  initHudRectTracker();
+}
 
 const recoveryStore = new RecoveryStore();
 const offlineOcr = new OfflineSmartInkEngine();
@@ -97,7 +101,7 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.0.4';
+const APP_VERSION = '1.1.2';
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip
 const smartInkChipEl = document.getElementById('smart-ink-chip');
@@ -521,6 +525,10 @@ const geometryKit = new GeometryKitManager({
 
 const periodicModal = new PeriodicTableModal({
   onPlaceElement: (el) => {
+    if (isNativeWpf) {
+      postToNative('place-element', { number: el.number });
+      return;
+    }
     placeStampCentered({
       id: `elem_${el.symbol}_${Date.now()}`,
       kind: 'svg',
@@ -542,27 +550,69 @@ function getKitStrokeColor() {
 // 6. Nested Floating Circle Toolbox (Orb)
 orb = new FloatingOrb({
   onToolChange: (tool) => {
+    if (isNativeWpf) {
+      postToNative('set-tool', { tool });
+      return;
+    }
     lassoTool.clearSelection();
     gestureManager.setPanMode(tool === 'hand');
     if (tool !== 'hand') {
       inkEngine.setTool(tool);
     }
   },
-  onColorChange: (color) => inkEngine.setColor(color),
-  onSizeChange: (size) => inkEngine.setSize(size),
-  onStreamlineChange: (pct) => inkEngine.setStreamline(pct),
-  onNibAngleChange: (deg) => inkEngine.setNibAngle(deg),
-  onDashStyleChange: (style) => inkEngine.setDashStyle(style),
-  onVanishFadeChange: (sec) => inkEngine.setVanishDuration(sec),
-  onUndo: () => performUndo(false),
-  onRedo: () => performRedo(false),
-  onResetZoom: () => toggleZoomView(),
+  onColorChange: (color) => {
+    if (isNativeWpf) postToNative('set-color', { color });
+    else inkEngine.setColor(color);
+  },
+  onSizeChange: (size) => {
+    if (isNativeWpf) postToNative('set-size', { size });
+    else inkEngine.setSize(size);
+  },
+  onStreamlineChange: (pct) => {
+    if (isNativeWpf) postToNative('set-streamline', { pct });
+    else inkEngine.setStreamline(pct);
+  },
+  onNibAngleChange: (deg) => {
+    if (isNativeWpf) postToNative('set-nib-angle', { deg });
+    else inkEngine.setNibAngle(deg);
+  },
+  onDashStyleChange: (style) => {
+    if (isNativeWpf) postToNative('set-dash-style', { style });
+    else inkEngine.setDashStyle(style);
+  },
+  onVanishFadeChange: (sec) => {
+    if (isNativeWpf) postToNative('set-vanish-fade', { sec });
+    else inkEngine.setVanishDuration(sec);
+  },
+  onUndo: () => {
+    if (isNativeWpf) postToNative('undo');
+    else performUndo(false);
+  },
+  onRedo: () => {
+    if (isNativeWpf) postToNative('redo');
+    else performRedo(false);
+  },
+  onResetZoom: () => {
+    if (isNativeWpf) postToNative('reset-zoom');
+    else toggleZoomView();
+  },
   onTouchLockToggle: (locked) => {
+    if (isNativeWpf) {
+      postToNative('set-touch-lock', { locked });
+      return;
+    }
     gestureManager.setTouchLocked(locked);
     showToast(t(locked ? 'toastTouchLocked' : 'toastTouchUnlocked'), 1500);
   },
-  onGeometryToggle: (toolName) => geometryKit.toggle(toolName),
+  onGeometryToggle: (toolName) => {
+    if (isNativeWpf) postToNative('toggle-geometry', { tool: toolName });
+    else geometryKit.toggle(toolName);
+  },
   onPlaceAxes: () => {
+    if (isNativeWpf) {
+      postToNative('place-axes');
+      return;
+    }
     const strokeColor = inkEngine.isDarkBackground ? '#f8fafc' : '#111827';
     placeStampCentered({
       id: `axes_${Date.now()}`,
@@ -575,6 +625,10 @@ orb = new FloatingOrb({
     });
   },
   onPlaceChemStencil: (stencil) => {
+    if (isNativeWpf) {
+      postToNative('place-chem-stencil', { id: stencil.id, label: stencil.label });
+      return;
+    }
     placeStampCentered({
       id: `chem_${stencil.id}_${Date.now()}`,
       kind: 'svg',
@@ -586,6 +640,10 @@ orb = new FloatingOrb({
     });
   },
   onPlaceChemFormula: (raw) => {
+    if (isNativeWpf) {
+      postToNative('place-chem-formula', { formula: raw });
+      return;
+    }
     const built = buildChemistryFormulaSvg(raw, getKitStrokeColor(), inkEngine.isDarkBackground);
     if (!built) return;
     placeStampCentered({
@@ -599,6 +657,10 @@ orb = new FloatingOrb({
     });
   },
   onPlaceChemCondition: (cond) => {
+    if (isNativeWpf) {
+      postToNative('place-chem-condition', { ascii: cond.ascii, label: cond.label });
+      return;
+    }
     const built = buildChemistryFormulaSvg(cond.ascii, getKitStrokeColor(), inkEngine.isDarkBackground);
     if (!built) return;
     placeStampCentered({
@@ -613,11 +675,19 @@ orb = new FloatingOrb({
   },
   onOpenPeriodicTable: () => periodicModal.open(),
   onSmartToggleChange: (state) => {
+    if (isNativeWpf) {
+      postToNative('set-smart-state', { ...state });
+      return;
+    }
     inkEngine.setQuickShapeEnabled(state.quickShape);
     smartInk.setEnabled(state.smartInk);
     if (!state.smartInk) hideSmartInkChip();
   },
   onAddStickyNote: (color) => {
+    if (isNativeWpf) {
+      postToNative('add-sticky-note', { color });
+      return;
+    }
     placeStampCentered({
       id: `note_${Date.now()}`,
       kind: 'sticky',
@@ -645,14 +715,17 @@ orb = new FloatingOrb({
 // 7. Navigation Controls (< > +)
 const navControls = new NavControls({
   onPrev: () => {
+    if (isNativeWpf) { postToNative('prev-page'); return; }
     pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
     pageManager.prevPage();
   },
   onNext: () => {
+    if (isNativeWpf) { postToNative('next-page'); return; }
     pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
     pageManager.nextPage();
   },
   onAddBlank: () => {
+    if (isNativeWpf) { postToNative('add-page'); return; }
     pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
     pageManager.insertBlankAfterCurrent();
     showToast(t('toastBlankInserted'));
@@ -661,6 +734,10 @@ const navControls = new NavControls({
 });
 
 async function openRecentItem(item) {
+  if (isNativeWpf) {
+    postToNative('open-recent', { path: item.path || '', kind: item.kind || '' });
+    return;
+  }
   try {
     if (item.path && isTauriRuntime()) {
       await handleOpenFilePath(item.path);
@@ -696,20 +773,36 @@ drawer = new SlideDrawer({
   onOpenRecent: openRecentItem,
   onRemoveRecent: removeRecentFile,
   onBeforeOpen: () => {
+    if (isNativeWpf) {
+      postToNative('request-sync');
+      return;
+    }
     pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
     drawer.renderThumbnails(pageManager.pages, pageManager.currentIndex);
   },
   onRequestThumbnail: (page) => pageManager.renderThumbnailForPage(page),
   onSelectPage: (idx) => {
+    if (isNativeWpf) { postToNative('go-to-page', { index: idx }); return; }
     pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
     pageManager.goToPage(idx);
   },
   onDeletePage: (idx) => {
+    if (isNativeWpf) { postToNative('delete-page', { index: idx }); return; }
     pageManager.deletePage(idx);
     drawer.renderThumbnails(pageManager.pages, pageManager.currentIndex);
     recoveryStore.scheduleSave(pageManager);
   },
   onBackgroundChange: async (bg) => {
+    if (isNativeWpf) {
+      const isDark = bg === 'blackboard';
+      if (isDark && orb.currentColor.toLowerCase() === '#111827') {
+        orb.setColor('#ffffff');
+      } else if (!isDark && orb.currentColor.toLowerCase() === '#ffffff') {
+        orb.setColor('#111827');
+      }
+      postToNative('set-background', { bg });
+      return;
+    }
     pageManager.setBackground(bg);
     const isDark = bg === 'blackboard';
     inkEngine.setDarkBackground(isDark);
@@ -724,8 +817,12 @@ drawer = new SlideDrawer({
     await pageManager.renderPageBackground(pageManager.getCurrentPage());
     recoveryStore.scheduleSave(pageManager);
   },
-  onPalmToggle: (mode) => gestureManager.setPalmMode(mode),
+  onPalmToggle: (mode) => {
+    if (isNativeWpf) postToNative('set-palm-mode', { mode });
+    else gestureManager.setPalmMode(mode);
+  },
   onClearPage: () => {
+    if (isNativeWpf) { postToNative('clear-page'); return; }
     hideSmartInkChip();
     pageManager.clearCurrentPageInk();
     inkEngine.redrawPageStrokes([]);
@@ -734,10 +831,12 @@ drawer = new SlideDrawer({
     recoveryStore.scheduleSave(pageManager);
   },
   onNewBoard: () => {
+    if (isNativeWpf) { postToNative('new-board'); return; }
     pageManager.createBlankSession();
     recoveryStore.clear();
   },
   onOpenCboard: async () => {
+    if (isNativeWpf) { postToNative('open-cboard'); return; }
     try {
       const res = await pickAndOpenCboard(pageManager);
       if (!res) return;
@@ -750,6 +849,7 @@ drawer = new SlideDrawer({
     }
   },
   onSaveCboard: async () => {
+    if (isNativeWpf) { postToNative('save-cboard'); return; }
     try {
       const res = await saveCboardProject(pageManager);
       if (!res) return;
@@ -761,6 +861,7 @@ drawer = new SlideDrawer({
     }
   },
   onOpenPdf: async () => {
+    if (isNativeWpf) { postToNative('open-pdf'); return; }
     try {
       const res = await pickAndOpenPdf();
       if (!res) return;
@@ -774,6 +875,7 @@ drawer = new SlideDrawer({
     }
   },
   onOpenPpt: async () => {
+    if (isNativeWpf) { postToNative('open-ppt'); return; }
     try {
       const res = await pickAndOpenPpt();
       if (!res) return;
@@ -792,6 +894,7 @@ drawer = new SlideDrawer({
     }
   },
   onImportImage: async () => {
+    if (isNativeWpf) { postToNative('import-image'); return; }
     try {
       const res = await pickAndImportImage();
       if (!res) return;
@@ -806,6 +909,7 @@ drawer = new SlideDrawer({
     }
   },
   onExportPdf: async () => {
+    if (isNativeWpf) { postToNative('export-pdf'); return; }
     try {
       showToast(t('toastExporting'), 5000);
       const ok = await exportSessionToPdf(pageManager, inkEngine);
@@ -815,6 +919,7 @@ drawer = new SlideDrawer({
     }
   },
   onShareBoard: () => {
+    if (isNativeWpf) { postToNative('share-board'); return; }
     shareModal?.open();
   },
 });
@@ -1239,3 +1344,132 @@ if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'functi
     }
   }
 })();
+
+// ==================== Native WPF WebView2 HUD Event Bridge ====================
+if (isNativeWpf) {
+  document.getElementById('select-language')?.addEventListener('change', (e) => {
+    postToNative('set-language', { lang: e.target.value });
+  });
+
+  document.getElementById('btn-lasso-move')?.addEventListener('click', () => postToNative('lasso-paste'));
+  document.getElementById('btn-lasso-to-text')?.addEventListener('click', () => postToNative('lasso-to-text'));
+  document.getElementById('btn-lasso-new-page')?.addEventListener('click', () => postToNative('lasso-new-page'));
+  document.getElementById('btn-lasso-cancel')?.addEventListener('click', () => postToNative('lasso-cancel'));
+
+  document.getElementById('btn-smart-convert')?.addEventListener('click', () => postToNative('smart-convert'));
+  document.getElementById('btn-smart-dismiss')?.addEventListener('click', () => postToNative('smart-dismiss'));
+
+  document.getElementById('btn-recovery-restore')?.addEventListener('click', () => {
+    document.getElementById('recovery-banner')?.classList.add('hidden');
+    postToNative('recovery-restore');
+  });
+  document.getElementById('btn-recovery-dismiss')?.addEventListener('click', () => {
+    document.getElementById('recovery-banner')?.classList.add('hidden');
+    postToNative('recovery-dismiss');
+  });
+
+  window.chrome.webview.addEventListener('message', (ev) => {
+    const msg = ev?.data;
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.type === 'sync-state') {
+      if (typeof msg.currentPageIndex === 'number' && typeof msg.pageCount === 'number') {
+        navControls?.update(msg.currentPageIndex, msg.pageCount);
+      }
+      if (typeof msg.zoomScale === 'number') {
+        orb?.setZoom(msg.zoomScale);
+      }
+      if (msg.background) {
+        drawer?.setActiveBackground(msg.background);
+      }
+      if (msg.color) {
+        orb?.setColor(msg.color);
+      }
+      if (msg.tool) {
+        orb?.setTool(msg.tool);
+      }
+      if (typeof msg.lassoVisible === 'boolean') {
+        document.getElementById('lasso-actions')?.classList.toggle('hidden', !msg.lassoVisible);
+      }
+      if (typeof msg.smartChipVisible === 'boolean') {
+        document.getElementById('smart-ink-chip')?.classList.toggle('hidden', !msg.smartChipVisible);
+      }
+      if (typeof msg.recoveryVisible === 'boolean') {
+        document.getElementById('recovery-banner')?.classList.toggle('hidden', !msg.recoveryVisible);
+      }
+      if (msg.smartInkLast) {
+        orb?.setSmartInkLast(msg.smartInkLast);
+      }
+      if (typeof msg.touchLocked === 'boolean') {
+        orb?.setTouchLocked(msg.touchLocked);
+      }
+      if (Array.isArray(msg.recentFiles)) {
+        const listEl = document.getElementById('recent-files-list');
+        const badgeEl = document.getElementById('recent-count-badge');
+        if (badgeEl) badgeEl.textContent = String(msg.recentFiles.length);
+        if (listEl) {
+          listEl.innerHTML = '';
+          if (msg.recentFiles.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'recent-empty';
+            empty.textContent = t('noRecentFiles');
+            listEl.appendChild(empty);
+          } else {
+            for (const rf of msg.recentFiles) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'recent-file-item';
+              btn.textContent = rf.Name || rf.name || 'File';
+              btn.onclick = () => {
+                drawer?.close();
+                postToNative('open-recent', { path: rf.Path || rf.path, kind: rf.Kind || rf.kind });
+              };
+              listEl.appendChild(btn);
+            }
+          }
+        }
+      }
+      if (Array.isArray(msg.pages)) {
+        const thumbList = document.getElementById('thumbnail-list');
+        if (thumbList) {
+          thumbList.innerHTML = '';
+          msg.pages.forEach((p, idx) => {
+            const card = document.createElement('button');
+            card.type = 'button';
+            card.className = `thumb-item${idx === msg.currentPageIndex ? ' active' : ''}`;
+            card.innerHTML = `<span class="thumb-num">${idx + 1}</span><span class="thumb-meta">${p.label || `Page ${idx + 1}`}</span>`;
+            card.onclick = () => {
+              drawer?.close();
+              postToNative('go-to-page', { index: idx });
+            };
+            thumbList.appendChild(card);
+          });
+        }
+      }
+    } else if (msg.type === 'show-toast') {
+      showToast(msg.text || '', msg.duration || 2200);
+    } else if (msg.type === 'geometry-state') {
+      orb?.setGeometryToolState(msg.tool, Boolean(msg.active));
+    } else if (msg.type === 'update-available') {
+      const banner = document.getElementById('apk-update-banner');
+      const textEl = document.getElementById('apk-update-text');
+      const linkEl = document.getElementById('btn-apk-download');
+      const dismissEl = document.getElementById('btn-apk-dismiss');
+      if (banner && textEl && linkEl && dismissEl) {
+        textEl.textContent = `Update v${msg.version} available`;
+        linkEl.textContent = 'Update Now';
+        linkEl.href = '#';
+        linkEl.onclick = (e) => {
+          e.preventDefault();
+          banner.classList.add('hidden');
+          postToNative('install-update');
+        };
+        dismissEl.onclick = () => banner.classList.add('hidden');
+        banner.classList.remove('hidden');
+      }
+    }
+  });
+
+  // Tell C# the HUD is ready for initial sync
+  setTimeout(() => postToNative('hud-ready'), 80);
+}

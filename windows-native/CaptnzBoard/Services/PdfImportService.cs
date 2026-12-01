@@ -182,6 +182,14 @@ public static class PdfImportService
         return session;
     }
 
+    public static Task<LazyPdfSession> OpenLazyAsync(string pdfPath) => OpenSessionAsync(pdfPath);
+
     public static LazyPdfSession? GetSession(string? sessionId)
         => string.IsNullOrEmpty(sessionId) ? null : Sessions.GetValueOrDefault(sessionId);
+
+    public static void RegisterSession(LazyPdfSession session)
+        => Sessions[session.Id] = session;
+
+    public static IReadOnlyDictionary<string, LazyPdfSession> GetAllSessions()
+        => Sessions;
 }

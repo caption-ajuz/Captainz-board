@@ -9,6 +9,7 @@ namespace CaptnzBoard.Controls;
 
 public partial class EditableTextBoxControl : UserControl
 {
+    public static bool SnapToGrid { get; set; }
     public BoardTextData Data { get; }
     public event Action<EditableTextBoxControl>? DeleteRequested;
     public event Action<EditableTextBoxControl>? Selected;
@@ -128,8 +129,15 @@ public partial class EditableTextBoxControl : UserControl
 
     private void MoveThumb_DragDelta(object sender, DragDeltaEventArgs e)
     {
-        Data.X += e.HorizontalChange;
-        Data.Y += e.VerticalChange;
+        double nx = Data.X + e.HorizontalChange;
+        double ny = Data.Y + e.VerticalChange;
+        if (SnapToGrid)
+        {
+            nx = Math.Round(nx / 24.0) * 24.0;
+            ny = Math.Round(ny / 24.0) * 24.0;
+        }
+        Data.X = nx;
+        Data.Y = ny;
         Canvas.SetLeft(this, Data.X);
         Canvas.SetTop(this, Data.Y);
     }
