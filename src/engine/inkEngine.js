@@ -15,18 +15,20 @@ const LASER_TAIL_MS = 260;
 const HOLD_SHAPE_MS = 450;
 const HOLD_MOVE_TOLERANCE = 9;
 const MAX_DPR = 2;
-const MAX_CANVAS_PIXELS = 3840 * 2160; // Cap backing buffers to 4K UHD pixel budget
+const MAX_BUFFER_WIDTH = 1920;
+const MAX_BUFFER_HEIGHT = 1080;
 
 /**
- * Computes a capped devicePixelRatio so 4K/5K smart boards stay crisp
- * without allocating excessive multi-hundred-megabyte canvas buffers.
+ * Computes a capped devicePixelRatio so backing <canvas> pixel buffers never exceed 1920x1080
+ * and are never resized during zoom, eliminating 4K zoom lag.
  */
-export function getOptimalDpr(cssW = window.innerWidth, cssH = window.innerHeight, zoomScale = 1) {
+export function getOptimalDpr(cssW = window.innerWidth, cssH = window.innerHeight) {
   const rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-  const area = Math.max(1, cssW * cssH);
-  const budgetDpr = Math.sqrt(MAX_CANVAS_PIXELS / area);
-  const desired = Math.max(rawDpr, Math.min(MAX_DPR, Math.max(1, zoomScale)));
-  return Math.max(1, Math.min(desired, MAX_DPR, budgetDpr));
+  const w = Math.max(1, cssW);
+  const h = Math.max(1, cssH);
+  const maxScaleW = MAX_BUFFER_WIDTH / w;
+  const maxScaleH = MAX_BUFFER_HEIGHT / h;
+  return Math.max(0.25, Math.min(rawDpr, MAX_DPR, maxScaleW, maxScaleH));
 }
 
 /**
@@ -65,6 +67,9 @@ export class InkEngine {
     this.highlighterCanvas = highlighterCanvas;
     this.activeCanvas = activeCanvas;
     this.dpr = Number(inkCanvas.dataset?.dpr) || getOptimalDpr();
+    this.viewScale = 1;
+    this.viewTx = 0;
+    this.viewTy = 0;
 
     // Hardware-accelerated low-latency desynchronized 2D contexts
     this.inkCtx = inkCanvas.getContext('2d', { alpha: true, desynchronized: true });
@@ -111,7 +116,20 @@ export class InkEngine {
     this.dpr = dpr;
     this.inkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.highlighterCtx?.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.activeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._applyActiveTransform();
+  }
+
+  setViewTransform({ scale = 1, tx = 0, ty = 0 } = {}) {
+    this.viewScale = scale;
+    this.viewTx = tx;
+    this.viewTy = ty;
+    this._applyActiveTransform();
+  }
+
+  _applyActiveTransform() {
+    const dpr = this.dpr;
+    const z = this.viewScale;
+    this.activeCtx.setTransform(dpr * z, 0, 0, dpr * z, dpr * this.viewTx, dpr * this.viewTy);
   }
 
   setTool(tool) {

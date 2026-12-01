@@ -157,13 +157,19 @@ export class LassoSnipTool {
     this.points = [];
     this.pendingSnip = null;
     this.pendingBounds = null;
+    this.activeCtx.save();
+    this.activeCtx.setTransform(1, 0, 0, 1, 0, 0);
     this.activeCtx.clearRect(0, 0, this.activeCanvas.width, this.activeCanvas.height);
+    this.activeCtx.restore();
     this.actionsEl.classList.add('hidden');
   }
 
   _drawMarquee() {
     const ctx = this.activeCtx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.activeCanvas.width, this.activeCanvas.height);
+    ctx.restore();
     if (this.points.length < 2) return;
 
     ctx.save();

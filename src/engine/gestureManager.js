@@ -147,12 +147,33 @@ export class GestureManager {
   }
 
   _bindEvents() {
-    this.viewport.addEventListener('pointerdown', (e) => {
-      // Ignore UI controls overlaying the viewport
-      if (e.target !== this.viewport && e.target !== this.transformLayer) return;
-      if (e.button === 2) return;
-      clearTimeout(this._animTimer);
-      this.transformLayer.style.transition = '';
+    const isUiControlTarget = (target) => {
+      if (!target || typeof target.closest !== 'function') return false;
+      return Boolean(
+        target.closest(
+          '.stamp-item, .geometry-tool, button, input, select, textarea, a, .glass-pill, .floating-orb, .slide-drawer, .modal-card, .page-bar, .orb-popover'
+        )
+      );
+    };
+
+    // Passive: false touch listeners prevent browser touch delay/hijacking on 120Hz IR touch panels
+    const preventTouchScroll = (e) => {
+      if (!isUiControlTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+    this.viewport.addEventListener('touchstart', preventTouchScroll, { passive: false });
+    this.viewport.addEventListener('touchmove', preventTouchScroll, { passive: false });
+    this.viewport.addEventListener('touchend', preventTouchScroll, { passive: false });
+
+    this.viewport.addEventListener(
+      'pointerdown',
+      (e) => {
+        // Ignore UI controls overlaying the viewport, but never drop canvas touches when zoom > 1
+        if (isUiControlTarget(e.target)) return;
+        if (e.button === 2) return;
+        clearTimeout(this._animTimer);
+        this.transformLayer.style.transition = '';
 
       // In Stylus-Only Mode (touchLocked), resting touch/palm never interrupts an active stylus/mouse stroke
       if (this.touchLocked && e.pointerType === 'touch' && this.drawingPointerId !== null) {
@@ -239,10 +260,14 @@ export class GestureManager {
       this.drawingPointerType = e.pointerType;
       this.isPalmErasing = false;
       this.onDrawStart?.(this._toBoardPoint(e), null);
-    });
+      },
+      { passive: false }
+    );
 
-    this.viewport.addEventListener('pointermove', (e) => {
-      if (!this.activePointers.has(e.pointerId)) return;
+    this.viewport.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!this.activePointers.has(e.pointerId)) return;
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, pointerType: e.pointerType });
 
       if (this._tapCandidate && !this._tapCandidate.cancelled) {
@@ -276,7 +301,9 @@ export class GestureManager {
       const rawEvents = coalesced.length > 0 ? coalesced : [e];
       const pts = rawEvents.map((ev) => this._toBoardPoint(ev));
       this.onDrawMove?.(pts);
-    });
+      },
+      { passive: false }
+    );
 
     const handleEnd = (e) => {
       if (!this.activePointers.has(e.pointerId)) return;

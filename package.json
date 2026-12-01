@@ -1,6 +1,6 @@
 {
   "name": "captnz-board",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "Captnz Board — Zero-latency 4K Interactive Whiteboard, PDF Annotator & Presentation Viewer",

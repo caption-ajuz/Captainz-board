@@ -68,14 +68,16 @@ function showToast(msg, duration = 2200) {
   toastTimer = setTimeout(() => toastEl.classList.add('hidden'), duration);
 }
 
-// High-DPI 4K canvas sizing (capped to 4K pixel budget to prevent RAM bloat)
-function resizeCanvases(zoomScale = 1) {
+// Backing <canvas> pixel buffers are clamped to max 1920x1080 and never resized on zoom.
+function resizeCanvases() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const dpr = getOptimalDpr(w, h, zoomScale);
+  const dpr = getOptimalDpr(w, h);
+  const bufW = Math.min(1920, Math.round(w * dpr));
+  const bufH = Math.min(1080, Math.round(h * dpr));
   for (const c of [bgCanvas, highlighterCanvas, inkCanvas, activeCanvas]) {
-    c.width = Math.round(w * dpr);
-    c.height = Math.round(h * dpr);
+    c.width = bufW;
+    c.height = bufH;
     c.dataset.dpr = String(dpr);
     c.style.width = `${w}px`;
     c.style.height = `${h}px`;
@@ -83,23 +85,6 @@ function resizeCanvases(zoomScale = 1) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   return dpr;
-}
-
-function resizeInkCanvasesForZoom(zoomScale = 1) {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  const nextDpr = getOptimalDpr(w, h, zoomScale);
-  const prevDpr = Number(inkCanvas.dataset?.dpr) || 1;
-  if (Math.abs(nextDpr - prevDpr) < 0.08) return false;
-  for (const c of [highlighterCanvas, inkCanvas, activeCanvas]) {
-    c.width = Math.round(w * nextDpr);
-    c.height = Math.round(h * nextDpr);
-    c.dataset.dpr = String(nextDpr);
-    c.style.width = `${w}px`;
-    c.style.height = `${h}px`;
-  }
-  inkEngine.setDpr(nextDpr);
-  return true;
 }
 
 resizeCanvases();
@@ -110,7 +95,7 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip
 const smartInkChipEl = document.getElementById('smart-ink-chip');
@@ -454,7 +439,8 @@ function toggleZoomView() {
 const gestureManager = new GestureManager({
   viewport,
   transformLayer,
-  onTransformChange: ({ scale }) => {
+  onTransformChange: ({ scale, tx, ty }) => {
+    inkEngine.setViewTransform({ scale, tx, ty });
     orb?.setZoomDisplay({
       mode: currentViewMode,
       isPortrait: Boolean(currentLayout?.isPortrait),
@@ -464,9 +450,6 @@ const gestureManager = new GestureManager({
   onZoomEnd: async ({ scale }) => {
     const page = pageManager?.getCurrentPage();
     if (!page) return;
-    if (resizeInkCanvasesForZoom(scale)) {
-      inkEngine.redrawPageStrokes(page.strokes);
-    }
     if (page.type === 'pdf' && Math.abs(scale - lastRenderedZoom) > 0.12) {
       lastRenderedZoom = scale;
       await pageManager.renderPageBackground(page, bgCanvas, null, scale);
