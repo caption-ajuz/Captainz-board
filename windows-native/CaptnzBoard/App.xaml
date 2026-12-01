@@ -4,33 +4,32 @@
              StartupUri="MainWindow.xaml">
     <Application.Resources>
         <ResourceDictionary>
-            <Style x:Key="ToolbarButtonStyle" TargetType="Button">
+            <!-- Minimalist Icon-Only Pill Button -->
+            <Style x:Key="GlassIconBtnStyle" TargetType="Button">
                 <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="Foreground" Value="#E2E8F0"/>
+                <Setter Property="Foreground" Value="#F5F2EB"/>
                 <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="Padding" Value="10,7"/>
+                <Setter Property="Width" Value="38"/>
+                <Setter Property="Height" Value="38"/>
                 <Setter Property="Margin" Value="2,0"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FontSize" Value="13"/>
-                <Setter Property="FontWeight" Value="Medium"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Bd"
                                     Background="{TemplateBinding Background}"
-                                    CornerRadius="10"
-                                    Padding="{TemplateBinding Padding}">
+                                    CornerRadius="11">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#334155"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="#2D333F"/>
                                 </Trigger>
                                 <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#475569"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="#3A4150"/>
                                 </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">
-                                    <Setter Property="Opacity" Value="0.4"/>
+                                    <Setter Property="Opacity" Value="0.35"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -38,31 +37,100 @@
                 </Setter>
             </Style>
 
-            <Style x:Key="ToolbarToggleStyle" TargetType="ToggleButton">
+            <!-- Minimalist Icon-Only Pill ToggleButton -->
+            <Style x:Key="GlassIconToggleStyle" TargetType="ToggleButton">
                 <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="Foreground" Value="#E2E8F0"/>
+                <Setter Property="Foreground" Value="#A6B0C2"/>
                 <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="Padding" Value="10,7"/>
+                <Setter Property="Width" Value="40"/>
+                <Setter Property="Height" Value="40"/>
                 <Setter Property="Margin" Value="2,0"/>
                 <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="FontSize" Value="13"/>
-                <Setter Property="FontWeight" Value="Medium"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ToggleButton">
                             <Border x:Name="Bd"
                                     Background="{TemplateBinding Background}"
+                                    CornerRadius="12">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#2D333F"/>
+                                    <Setter Property="Foreground" Value="#F5F2EB"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#4D8BFF"/>
+                                    <Setter Property="Foreground" Value="#FFFFFF"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Drawer Action Button -->
+            <Style x:Key="DrawerActionBtnStyle" TargetType="Button">
+                <Setter Property="Background" Value="#22262F"/>
+                <Setter Property="Foreground" Value="#F5F2EB"/>
+                <Setter Property="BorderBrush" Value="#3A4150"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Padding" Value="12,10"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="11"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#2D333F"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#3A4150"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- Popover Chip Button -->
+            <Style x:Key="PopoverChipStyle" TargetType="Button">
+                <Setter Property="Background" Value="#22262F"/>
+                <Setter Property="Foreground" Value="#F5F2EB"/>
+                <Setter Property="BorderBrush" Value="#3A4150"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Padding" Value="10,7"/>
+                <Setter Property="Margin" Value="3"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="FontWeight" Value="Medium"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
                                     CornerRadius="10"
                                     Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#334155"/>
-                                </Trigger>
-                                <Trigger Property="IsChecked" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#0284C7"/>
-                                    <Setter Property="Foreground" Value="#FFFFFF"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="#2D333F"/>
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="#4D8BFF"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>

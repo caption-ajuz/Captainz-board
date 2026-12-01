@@ -8,17 +8,31 @@ namespace CaptnzBoard.Models;
 
 public enum ToolType
 {
-    Pen,
+    PenFountain,
+    PenFineliner,
+    PenMarker,
+    PenChalk,
+    PenPencil,
+    PenDashed,
+    PenVanishing,
     Highlighter,
     EraserStroke,
     EraserPoint,
     Select,
+    LaserRed,
+    LaserBlue,
+    Hand,
     ShapeLine,
     ShapeArrow,
+    ShapeDoubleArrow,
     ShapeRect,
+    ShapeRoundedRect,
     ShapeCircle,
     ShapeTriangle,
-    Text
+    ShapeStar,
+    ShapeAxes,
+    Text,
+    StickyNote
 }
 
 public enum BoardBackground
@@ -34,12 +48,12 @@ public static class BoardBackgroundExtensions
 {
     public static string GetLabel(this BoardBackground bg) => bg switch
     {
-        BoardBackground.SolidBlack => "Solid Black",
-        BoardBackground.PureWhite => "Pure White",
-        BoardBackground.RuledLines => "Ruled Lines",
-        BoardBackground.GridGraph => "Grid / Graph",
-        BoardBackground.DottedGrid => "Dotted Grid",
-        _ => "Solid Black"
+        BoardBackground.SolidBlack => "Blackboard",
+        BoardBackground.PureWhite => "White",
+        BoardBackground.RuledLines => "Ruled",
+        BoardBackground.GridGraph => "Grid",
+        BoardBackground.DottedGrid => "Dotted",
+        _ => "Blackboard"
     };
 
     public static bool IsDark(this BoardBackground bg) => bg == BoardBackground.SolidBlack;
@@ -53,6 +67,7 @@ public sealed class BoardShapeData
     public Point End { get; set; }
     public Color Color { get; set; }
     public double StrokeWidth { get; set; }
+    public bool IsDashed { get; set; }
 }
 
 public sealed class BoardTextData
@@ -62,9 +77,14 @@ public sealed class BoardTextData
     public double X { get; set; }
     public double Y { get; set; }
     public double Width { get; set; } = 360;
-    public double Height { get; set; } = 90;
-    public double FontSize { get; set; } = 28;
+    public double Height { get; set; } = 96;
+    public double FontSize { get; set; } = 26;
+    public string FontFamily { get; set; } = "Segoe UI Variable Text";
+    public bool IsBold { get; set; }
+    public bool IsItalic { get; set; }
     public Color Color { get; set; } = Colors.White;
+    public bool IsStickyNote { get; set; }
+    public Color StickyBackground { get; set; } = Color.FromRgb(254, 240, 138);
     public double RotationDeg { get; set; }
 }
 
@@ -223,11 +243,18 @@ public sealed class ClearBoardCommand(
 
 public sealed class BoardPage
 {
-    public const double CanvasWidth = 3840;
-    public const double CanvasHeight = 2160;
+    // Reference logical page size for PDF export & default placement
+    public const double CanvasWidth = 1920;
+    public const double CanvasHeight = 1080;
 
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public BoardBackground Background { get; set; } = BoardBackground.SolidBlack;
     public byte[]? BackgroundImageBytes { get; set; }
+
+    // Lazy PDF page reference (renders on demand in <200ms without upfront 4K freeze)
+    public string? PdfSessionId { get; set; }
+    public uint PdfPageIndex { get; set; }
+
     public StrokeCollection Strokes { get; } = [];
     public List<BoardShapeData> Shapes { get; } = [];
     public List<BoardTextData> Texts { get; } = [];
@@ -258,5 +285,62 @@ public sealed class BoardPage
         cmd.Redo(this);
         UndoStack.Push(cmd);
         return true;
+    }
+
+    public BoardPage ClonePage()
+    {
+        var copy = new BoardPage
+        {
+            Background = Background,
+            BackgroundImageBytes = BackgroundImageBytes,
+            PdfSessionId = PdfSessionId,
+            PdfPageIndex = PdfPageIndex
+        };
+        foreach (var s in Strokes)
+            copy.Strokes.Add(s.Clone());
+        foreach (var sh in Shapes)
+        {
+            copy.Shapes.Add(new BoardShapeData
+            {
+                ShapeType = sh.ShapeType,
+                Start = sh.Start,
+                End = sh.End,
+                Color = sh.Color,
+                StrokeWidth = sh.StrokeWidth,
+                IsDashed = sh.IsDashed
+            });
+        }
+        foreach (var t in Texts)
+        {
+            copy.Texts.Add(new BoardTextData
+            {
+                Text = t.Text,
+                X = t.X,
+                Y = t.Y,
+                Width = t.Width,
+                Height = t.Height,
+                FontSize = t.FontSize,
+                FontFamily = t.FontFamily,
+                IsBold = t.IsBold,
+                IsItalic = t.IsItalic,
+                Color = t.Color,
+                IsStickyNote = t.IsStickyNote,
+                StickyBackground = t.StickyBackground,
+                RotationDeg = t.RotationDeg
+            });
+        }
+        foreach (var img in Images)
+        {
+            copy.Images.Add(new BoardImageData
+            {
+                PngBytes = img.PngBytes,
+                X = img.X,
+                Y = img.Y,
+                Width = img.Width,
+                Height = img.Height,
+                RotationDeg = img.RotationDeg
+            });
+        }
+        return copy;
     }
 }

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using CaptnzBoard.Models;
 
 namespace CaptnzBoard.Controls;
@@ -24,7 +25,23 @@ public partial class EditableTextBoxControl : UserControl
 
         InnerTextBox.Text = data.Text;
         InnerTextBox.FontSize = data.FontSize;
+        InnerTextBox.FontFamily = new FontFamily(data.FontFamily);
+        InnerTextBox.FontWeight = data.IsBold ? FontWeights.Bold : FontWeights.Normal;
+        InnerTextBox.FontStyle = data.IsItalic ? FontStyles.Italic : FontStyles.Normal;
         InnerTextBox.Foreground = new SolidColorBrush(data.Color);
+
+        if (data.IsStickyNote)
+        {
+            ChromeBorder.Background = new SolidColorBrush(data.StickyBackground);
+            ChromeBorder.Effect = new DropShadowEffect
+            {
+                BlurRadius = 16,
+                ShadowDepth = 4,
+                Opacity = 0.28,
+                Color = Colors.Black
+            };
+        }
+
         SetChromeVisible(false);
     }
 
@@ -42,10 +59,20 @@ public partial class EditableTextBoxControl : UserControl
         DeleteBtn.Visibility = vis;
         RotateThumb.Visibility = vis;
         ResizeThumb.Visibility = vis;
-        ChromeBorder.BorderThickness = visible ? new Thickness(1.5) : new Thickness(0);
-        ChromeBorder.Background = visible
-            ? new SolidColorBrush(Color.FromArgb(30, 15, 23, 42))
-            : Brushes.Transparent;
+        FormatBar.Visibility = vis;
+
+        if (Data.IsStickyNote)
+        {
+            ChromeBorder.BorderThickness = visible ? new Thickness(2) : new Thickness(0);
+            ChromeBorder.Background = new SolidColorBrush(Data.StickyBackground);
+        }
+        else
+        {
+            ChromeBorder.BorderThickness = visible ? new Thickness(1.5) : new Thickness(0);
+            ChromeBorder.Background = visible
+                ? new SolidColorBrush(Color.FromArgb(38, 27, 30, 37))
+                : Brushes.Transparent;
+        }
     }
 
     public void ApplyStyle(Color color, double fontSize)
@@ -54,6 +81,32 @@ public partial class EditableTextBoxControl : UserControl
         Data.FontSize = fontSize;
         InnerTextBox.Foreground = new SolidColorBrush(color);
         InnerTextBox.FontSize = fontSize;
+    }
+
+    private void BoldBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Data.IsBold = !Data.IsBold;
+        InnerTextBox.FontWeight = Data.IsBold ? FontWeights.Bold : FontWeights.Normal;
+        BoldBtn.Foreground = new SolidColorBrush(Data.IsBold ? Color.FromRgb(77, 139, 255) : Color.FromRgb(245, 242, 235));
+    }
+
+    private void ItalicBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Data.IsItalic = !Data.IsItalic;
+        InnerTextBox.FontStyle = Data.IsItalic ? FontStyles.Italic : FontStyles.Normal;
+        ItalicBtn.Foreground = new SolidColorBrush(Data.IsItalic ? Color.FromRgb(77, 139, 255) : Color.FromRgb(245, 242, 235));
+    }
+
+    private void FontDownBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Data.FontSize = Math.Max(14, Data.FontSize - 3);
+        InnerTextBox.FontSize = Data.FontSize;
+    }
+
+    private void FontUpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Data.FontSize = Math.Min(72, Data.FontSize + 3);
+        InnerTextBox.FontSize = Data.FontSize;
     }
 
     private void InnerTextBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -69,7 +122,6 @@ public partial class EditableTextBoxControl : UserControl
 
     private void InnerTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
-        // Keep chrome hidden when unfocused unless user hovers/clicks handle
         if (!IsMouseOver)
             SetChromeVisible(false);
     }
