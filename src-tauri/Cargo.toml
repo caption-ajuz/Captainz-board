@@ -1,6 +1,6 @@
 [package]
 name = "captnz-board"
-version = "1.0.3"
+version = "1.0.4"
 description = "Captnz Board — Zero-latency 4K Interactive Whiteboard, PDF Annotator & Presentation Viewer"
 authors = ["Captnz"]
 edition = "2021"

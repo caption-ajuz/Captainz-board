@@ -70,6 +70,9 @@ export class InkEngine {
     this.viewScale = 1;
     this.viewTx = 0;
     this.viewTy = 0;
+    this.committedScale = 1;
+    this.committedTx = 0;
+    this.committedTy = 0;
 
     // Hardware-accelerated low-latency desynchronized 2D contexts
     this.inkCtx = inkCanvas.getContext('2d', { alpha: true, desynchronized: true });
@@ -114,8 +117,7 @@ export class InkEngine {
 
   setDpr(dpr) {
     this.dpr = dpr;
-    this.inkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.highlighterCtx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._applyCommittedTransform();
     this._applyActiveTransform();
   }
 
@@ -126,10 +128,27 @@ export class InkEngine {
     this._applyActiveTransform();
   }
 
+  _applyCommittedTransform() {
+    const dpr = this.dpr;
+    const z = this.committedScale;
+    const tx = dpr * this.committedTx;
+    const ty = dpr * this.committedTy;
+    this.inkCtx.setTransform(dpr * z, 0, 0, dpr * z, tx, ty);
+    this.highlighterCtx?.setTransform(dpr * z, 0, 0, dpr * z, tx, ty);
+  }
+
   _applyActiveTransform() {
     const dpr = this.dpr;
     const z = this.viewScale;
     this.activeCtx.setTransform(dpr * z, 0, 0, dpr * z, dpr * this.viewTx, dpr * this.viewTy);
+  }
+
+  renderAtViewTransform({ scale = 1, tx = 0, ty = 0 } = {}, strokes = []) {
+    this.committedScale = scale;
+    this.committedTx = tx;
+    this.committedTy = ty;
+    this._applyCommittedTransform();
+    this.redrawPageStrokes(strokes);
   }
 
   setTool(tool) {
@@ -322,8 +341,9 @@ export class InkEngine {
 
     if (activeTool === 'eraser-pixel' || activeTool === 'palm-eraser') {
       this._drawIncrementalErase(this.currentStroke, 0);
-    } else {
-      this._renderActiveStroke();
+    } else if (this._rafId === null) {
+      this._clearActiveCanvas();
+      this._drawActiveDot(this.currentStroke);
     }
 
     this._scheduleHoldCheck(pt);
@@ -378,17 +398,20 @@ export class InkEngine {
 
       if (isEraser) {
         this._drawIncrementalErase(s, s.points.length - 1);
+      } else if (this._rafId === null && !this.snappedShape) {
+        this._drawIncrementalActiveSegment(s, s.points.length - 1);
       }
 
       // Reset QuickShape draw-and-hold timer if pointer moved beyond tolerance
       if (!this.holdAnchor || Math.hypot(pt.x - this.holdAnchor.x, pt.y - this.holdAnchor.y) > HOLD_MOVE_TOLERANCE) {
-        this.snappedShape = null;
+        if (this.snappedShape) {
+          this.snappedShape = null;
+          if (!isEraser && this._rafId === null) {
+            this._renderActiveStroke();
+          }
+        }
         this._scheduleHoldCheck(pt);
       }
-    }
-
-    if (!isEraser) {
-      this._renderActiveStroke();
     }
   }
 
@@ -584,13 +607,7 @@ export class InkEngine {
     }
   }
 
-  /**
-   * Renders any stroke or snapped geometric shape onto a target 2D canvas context.
-   */
-  drawStroke(ctx, stroke, alphaOverride = 1, { onDedicatedHighlightLayer = false } = {}) {
-    if (!stroke || !ctx) return;
-    ctx.save();
-
+  _configureStrokeStyle(ctx, stroke, alphaOverride = 1, onDedicatedHighlightLayer = false) {
     const isChalk = stroke.tool === 'chalk';
     const isPencil = stroke.tool === 'pencil';
 
@@ -625,6 +642,86 @@ export class InkEngine {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     this._applyDashIfNeeded(ctx, stroke);
+    return isChalk;
+  }
+
+  _drawActiveDot(stroke) {
+    const ctx = this.activeCtx;
+    const pts = stroke?.points;
+    if (!ctx || !pts || pts.length === 0) return;
+    ctx.save();
+    this._configureStrokeStyle(ctx, stroke, 1, stroke.tool === 'highlighter');
+    ctx.fillStyle = stroke.color;
+    ctx.beginPath();
+    ctx.arc(pts[0].x, pts[0].y, Math.max(1, pts[0].w / 2), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * Zero-lag incremental active stroke rendering:
+   * draws ONLY the newly arrived quadratic segment (prevMidpoint -> lastPoint -> currentMidpoint).
+   */
+  _drawIncrementalActiveSegment(stroke, idx) {
+    const ctx = this.activeCtx;
+    const pts = stroke?.points;
+    if (!ctx || !pts || idx < 1 || idx >= pts.length) return;
+
+    const prevMidpoint =
+      idx === 1
+        ? pts[0]
+        : { x: (pts[idx - 2].x + pts[idx - 1].x) / 2, y: (pts[idx - 2].y + pts[idx - 1].y) / 2 };
+    const lastPoint = pts[idx - 1];
+    const currentMidpoint = {
+      x: (pts[idx - 1].x + pts[idx].x) / 2,
+      y: (pts[idx - 1].y + pts[idx].y) / 2,
+    };
+
+    const isUniform =
+      stroke.tool === 'highlighter' ||
+      stroke.tool === 'dashed' ||
+      stroke.tool === 'marker' ||
+      stroke.tool === 'technical';
+
+    ctx.save();
+    const isChalk = this._configureStrokeStyle(ctx, stroke, 1, stroke.tool === 'highlighter');
+    const segWidth = isUniform ? pts[0].w : pts[idx].w;
+    ctx.lineWidth = segWidth;
+    ctx.beginPath();
+    ctx.moveTo(prevMidpoint.x, prevMidpoint.y);
+    ctx.quadraticCurveTo(lastPoint.x, lastPoint.y, currentMidpoint.x, currentMidpoint.y);
+    ctx.stroke();
+
+    if (isChalk) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = segWidth + 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (stroke.tool === 'vanishing') {
+      ctx.strokeStyle = '#ffffff';
+      ctx.shadowBlur = 4;
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = Math.max(1.5, stroke.size * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(prevMidpoint.x, prevMidpoint.y);
+      ctx.quadraticCurveTo(lastPoint.x, lastPoint.y, currentMidpoint.x, currentMidpoint.y);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders any stroke or snapped geometric shape onto a target 2D canvas context.
+   */
+  drawStroke(ctx, stroke, alphaOverride = 1, { onDedicatedHighlightLayer = false } = {}) {
+    if (!stroke || !ctx) return;
+    ctx.save();
+
+    const isChalk = this._configureStrokeStyle(ctx, stroke, alphaOverride, onDedicatedHighlightLayer);
 
     // 1. Snapped Geometric Shape
     if (stroke.shape) {
@@ -736,14 +833,98 @@ export class InkEngine {
   }
 
   /**
-   * Re-renders all committed strokes of the current page onto #highlighter-canvas and #ink-canvas.
+   * Computes and caches [minX, minY, maxX, maxY] world-space bounding box for viewport frustum culling.
+   */
+  _getStrokeBounds(stroke) {
+    if (!stroke) return null;
+    if (stroke._bounds) return stroke._bounds;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    if (stroke.shape) {
+      const sh = stroke.shape;
+      const pad =
+        sh.kind === 'arrow'
+          ? Math.max(28, (stroke.size || 4) * 3.4) + 4
+          : Math.max(2, stroke.size || 4) + 4;
+      if (sh.kind === 'line' || sh.kind === 'arrow') {
+        minX = Math.min(sh.x1, sh.x2) - pad;
+        minY = Math.min(sh.y1, sh.y2) - pad;
+        maxX = Math.max(sh.x1, sh.x2) + pad;
+        maxY = Math.max(sh.y1, sh.y2) + pad;
+      } else if (sh.kind === 'circle') {
+        minX = sh.cx - sh.rx - pad;
+        minY = sh.cy - sh.ry - pad;
+        maxX = sh.cx + sh.rx + pad;
+        maxY = sh.cy + sh.ry + pad;
+      } else if (sh.kind === 'rect') {
+        minX = Math.min(sh.x, sh.x + sh.w) - pad;
+        minY = Math.min(sh.y, sh.y + sh.h) - pad;
+        maxX = Math.max(sh.x, sh.x + sh.w) + pad;
+        maxY = Math.max(sh.y, sh.y + sh.h) + pad;
+      } else if (sh.kind === 'triangle' && sh.points?.length) {
+        for (const p of sh.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        minX -= pad;
+        minY -= pad;
+        maxX += pad;
+        maxY += pad;
+      }
+    } else if (stroke.points?.length) {
+      let maxW = stroke.size || 4;
+      for (const p of stroke.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+        if ((p.w || 0) > maxW) maxW = p.w;
+      }
+      const pad = maxW * 0.6 + (stroke.tool === 'vanishing' ? 16 : 4);
+      minX -= pad;
+      minY -= pad;
+      maxX += pad;
+      maxY += pad;
+    }
+
+    if (!Number.isFinite(minX)) return null;
+    stroke._bounds = [minX, minY, maxX, maxY];
+    return stroke._bounds;
+  }
+
+  /**
+   * Re-renders visible committed strokes of the current page onto #highlighter-canvas and #ink-canvas
+   * using strict viewport frustum culling.
    */
   redrawPageStrokes(strokes) {
     this._clearCanvas(this.inkCtx, this.inkCanvas);
     if (this.highlighterCtx) {
       this._clearCanvas(this.highlighterCtx, this.highlighterCanvas);
     }
+    if (!strokes || strokes.length === 0) return;
+
+    const cssW = this.inkCanvas.clientWidth || window.innerWidth || 1920;
+    const cssH = this.inkCanvas.clientHeight || window.innerHeight || 1080;
+    const z = this.committedScale || 1;
+    const viewMinX = -this.committedTx / z;
+    const viewMinY = -this.committedTy / z;
+    const viewMaxX = (cssW - this.committedTx) / z;
+    const viewMaxY = (cssH - this.committedTy) / z;
+
     for (const stroke of strokes) {
+      const bounds = this._getStrokeBounds(stroke);
+      if (bounds) {
+        const [minX, minY, maxX, maxY] = bounds;
+        if (maxX < viewMinX || minX > viewMaxX || maxY < viewMinY || minY > viewMaxY) {
+          continue;
+        }
+      }
       this._commitStrokeToLayer(stroke);
     }
   }

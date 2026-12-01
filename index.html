@@ -14,12 +14,16 @@
   <main id="board-viewport" class="board-viewport" aria-label="Whiteboard Canvas">
     <div id="board-transform-layer" class="board-transform-layer">
       <canvas id="bg-canvas" class="board-canvas"></canvas>
+    </div>
+    <div id="ink-preview-layer" class="ink-preview-layer">
       <canvas id="highlighter-canvas" class="board-canvas highlighter-canvas"></canvas>
       <canvas id="ink-canvas" class="board-canvas"></canvas>
+    </div>
+    <canvas id="active-canvas" class="board-canvas active-overlay-canvas"></canvas>
+    <div id="overlay-transform-layer" class="overlay-transform-layer">
       <div id="stamp-layer" class="stamp-layer"></div>
       <div id="geometry-layer" class="geometry-layer"></div>
     </div>
-    <canvas id="active-canvas" class="board-canvas active-overlay-canvas"></canvas>
 
     <!-- Lasso Action Floating Pill (appears right after a lasso snip) -->
     <div id="lasso-actions" class="glass-pill lasso-actions hidden">

@@ -11,7 +11,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         def ghRunNumber = System.getenv("GITHUB_RUN_NUMBER")
         versionCode (ghRunNumber != null && ghRunNumber.isInteger() ? 4 + ghRunNumber.toInteger() : 4)
-        versionName "1.0.3"
+        versionName "1.0.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

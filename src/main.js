@@ -52,6 +52,8 @@ const PERMANENT_BRUSHES = new Set([
 
 const viewport = document.getElementById('board-viewport');
 const transformLayer = document.getElementById('board-transform-layer');
+const inkPreviewLayer = document.getElementById('ink-preview-layer');
+const overlayTransformLayer = document.getElementById('overlay-transform-layer');
 const bgCanvas = document.getElementById('bg-canvas');
 const highlighterCanvas = document.getElementById('highlighter-canvas');
 const inkCanvas = document.getElementById('ink-canvas');
@@ -81,7 +83,7 @@ function resizeCanvases() {
     c.dataset.dpr = String(dpr);
     c.style.width = `${w}px`;
     c.style.height = `${h}px`;
-    const ctx = c.getContext('2d');
+    const ctx = c.getContext('2d', { alpha: true, desynchronized: true });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   return dpr;
@@ -95,7 +97,7 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.4';
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip
 const smartInkChipEl = document.getElementById('smart-ink-chip');
@@ -439,17 +441,33 @@ function toggleZoomView() {
 const gestureManager = new GestureManager({
   viewport,
   transformLayer,
+  overlayTransformLayer,
   onTransformChange: ({ scale, tx, ty }) => {
     inkEngine.setViewTransform({ scale, tx, ty });
+    if (inkPreviewLayer) {
+      const cs = inkEngine.committedScale || 1;
+      const relScale = scale / cs;
+      const relTx = tx - relScale * inkEngine.committedTx;
+      const relTy = ty - relScale * inkEngine.committedTy;
+      if (Math.abs(relScale - 1) < 1e-4 && Math.abs(relTx) < 0.05 && Math.abs(relTy) < 0.05) {
+        inkPreviewLayer.style.transform = '';
+      } else {
+        inkPreviewLayer.style.transform = `translate3d(${relTx}px, ${relTy}px, 0) scale(${relScale})`;
+      }
+    }
     orb?.setZoomDisplay({
       mode: currentViewMode,
       isPortrait: Boolean(currentLayout?.isPortrait),
       scale,
     });
   },
-  onZoomEnd: async ({ scale }) => {
+  onZoomEnd: async ({ scale, tx, ty }) => {
     const page = pageManager?.getCurrentPage();
     if (!page) return;
+    if (inkPreviewLayer) {
+      inkPreviewLayer.style.transform = '';
+    }
+    inkEngine.renderAtViewTransform({ scale, tx, ty }, page.strokes);
     if (page.type === 'pdf' && Math.abs(scale - lastRenderedZoom) > 0.12) {
       lastRenderedZoom = scale;
       await pageManager.renderPageBackground(page, bgCanvas, null, scale);

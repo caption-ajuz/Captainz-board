@@ -14,6 +14,7 @@ export class GestureManager {
   constructor({
     viewport,
     transformLayer,
+    overlayTransformLayer = null,
     onDrawStart,
     onDrawMove,
     onDrawEnd,
@@ -25,6 +26,7 @@ export class GestureManager {
   }) {
     this.viewport = viewport;
     this.transformLayer = transformLayer;
+    this.overlayTransformLayer = overlayTransformLayer;
     this.onDrawStart = onDrawStart;
     this.onDrawMove = onDrawMove;
     this.onDrawEnd = onDrawEnd;
@@ -75,22 +77,26 @@ export class GestureManager {
   setViewTransform({ scale = 1, tx = 0, ty = 0 }, animate = true) {
     clearTimeout(this._animTimer);
     if (animate) {
-      this.transformLayer.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+      const tr = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+      this.transformLayer.style.transition = tr;
+      if (this.overlayTransformLayer) this.overlayTransformLayer.style.transition = tr;
       this._animTimer = setTimeout(() => {
         this.transformLayer.style.transition = '';
+        if (this.overlayTransformLayer) this.overlayTransformLayer.style.transition = '';
       }, 250);
     } else {
       this.transformLayer.style.transition = '';
+      if (this.overlayTransformLayer) this.overlayTransformLayer.style.transition = '';
     }
     this.scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale));
     this.tx = tx;
     this.ty = ty;
     this._clampPan();
     this._applyTransform();
-    this._scheduleZoomEnd(animate ? 250 : 40);
+    this._scheduleZoomEnd(animate ? 250 : 80);
   }
 
-  _scheduleZoomEnd(delay = 160) {
+  _scheduleZoomEnd(delay = 80) {
     clearTimeout(this._zoomEndTimer);
     this._zoomEndTimer = setTimeout(() => {
       this.onZoomEnd?.({ scale: this.scale, tx: this.tx, ty: this.ty });
@@ -174,6 +180,7 @@ export class GestureManager {
         if (e.button === 2) return;
         clearTimeout(this._animTimer);
         this.transformLayer.style.transition = '';
+        if (this.overlayTransformLayer) this.overlayTransformLayer.style.transition = '';
 
       // In Stylus-Only Mode (touchLocked), resting touch/palm never interrupts an active stylus/mouse stroke
       if (this.touchLocked && e.pointerType === 'touch' && this.drawingPointerId !== null) {
@@ -316,12 +323,13 @@ export class GestureManager {
       if (this.isPinching && this.activePointers.size < 2) {
         this.isPinching = false;
         this.pinchStart = null;
-        this._scheduleZoomEnd(120);
+        this._scheduleZoomEnd(80);
       }
 
       if (this.panPointer && e.pointerId === this.panPointer.id) {
         this.panPointer = null;
         this.viewport.style.cursor = this.panMode ? 'grab' : 'crosshair';
+        this._scheduleZoomEnd(80);
       }
 
       if (e.pointerId === this.drawingPointerId) {
@@ -364,6 +372,7 @@ export class GestureManager {
         e.preventDefault();
         clearTimeout(this._animTimer);
         this.transformLayer.style.transition = '';
+        if (this.overlayTransformLayer) this.overlayTransformLayer.style.transition = '';
 
         if (!e.ctrlKey && !e.metaKey) {
           const panX = e.shiftKey ? -e.deltaY : -e.deltaX;
@@ -372,6 +381,7 @@ export class GestureManager {
           this.ty += panY;
           this._clampPan();
           this._applyTransform();
+          this._scheduleZoomEnd(80);
           return;
         }
 
@@ -385,7 +395,7 @@ export class GestureManager {
         this.scale = nextScale;
         this._clampPan();
         this._applyTransform();
-        this._scheduleZoomEnd(180);
+        this._scheduleZoomEnd(80);
       },
       { passive: false }
     );
@@ -439,7 +449,9 @@ export class GestureManager {
   }
 
   _applyTransform() {
-    this.transformLayer.style.transform = `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+    const tr = `translate3d(${this.tx}px, ${this.ty}px, 0) scale(${this.scale})`;
+    this.transformLayer.style.transform = tr;
+    if (this.overlayTransformLayer) this.overlayTransformLayer.style.transform = tr;
     this.onTransformChange?.({ scale: this.scale, tx: this.tx, ty: this.ty });
   }
 }
