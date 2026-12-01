@@ -1,0 +1,69 @@
+<Window x:Class="CaptnzBoard.Dialogs.ColorPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Custom Pen Color"
+        Width="340" Height="370"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="#0F172A"
+        Foreground="#F8FAFC"
+        ShowInTaskbar="False">
+    <StackPanel Margin="20">
+        <TextBlock Text="Pick Custom Color" FontSize="17" FontWeight="Bold" Margin="0,0,0,14"/>
+
+        <Border x:Name="PreviewSwatch" Height="48" CornerRadius="10" Margin="0,0,0,16"
+                BorderBrush="#475569" BorderThickness="1"/>
+
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="28"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="38"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="R" VerticalAlignment="Center" Foreground="#F87171" FontWeight="Bold"/>
+            <Slider x:Name="SliderR" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="Channel_ValueChanged" VerticalAlignment="Center"/>
+            <TextBlock x:Name="ValR" Grid.Column="2" Text="255" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="28"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="38"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="G" VerticalAlignment="Center" Foreground="#4ADE80" FontWeight="Bold"/>
+            <Slider x:Name="SliderG" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="Channel_ValueChanged" VerticalAlignment="Center"/>
+            <TextBlock x:Name="ValG" Grid.Column="2" Text="255" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="28"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="38"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="B" VerticalAlignment="Center" Foreground="#38BDF8" FontWeight="Bold"/>
+            <Slider x:Name="SliderB" Grid.Column="1" Minimum="0" Maximum="255" ValueChanged="Channel_ValueChanged" VerticalAlignment="Center"/>
+            <TextBlock x:Name="ValB" Grid.Column="2" Text="255" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="Hex" VerticalAlignment="Center" Foreground="#94A3B8"/>
+            <TextBox x:Name="HexBox" Grid.Column="1" Background="#1E293B" Foreground="White"
+                     BorderBrush="#334155" Padding="8,5" TextChanged="HexBox_TextChanged"/>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancel" Click="CancelBtn_Click"
+                    Background="#1E293B" Foreground="White" BorderThickness="0"
+                    Padding="16,8" Margin="0,0,10,0" Cursor="Hand"/>
+            <Button Content="Apply" Click="ApplyBtn_Click"
+                    Background="#0284C7" Foreground="White" BorderThickness="0"
+                    Padding="20,8" Cursor="Hand"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

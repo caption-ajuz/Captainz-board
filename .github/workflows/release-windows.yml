@@ -16,71 +16,59 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
         with:
-          node-version: 20
-          cache: npm
+          dotnet-version: '8.0.x'
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Configure updater signing mode
-        id: updater
+      - name: Resolve release version
+        id: ver
         shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          $conf = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
-          $pubkey = $conf.plugins.updater.pubkey
-          $hasKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
-          $hasPubkey = (-not [string]::IsNullOrWhiteSpace($pubkey)) -and ($pubkey -ne 'REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY')
-          if ($hasKey -and $hasPubkey) {
-            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $tag = "${{ github.ref_name }}"
+          if ($tag -match '^v?(\d+\.\d+\.\d+.*)$') {
+            $version = $Matches[1]
           } else {
-            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY or updater pubkey is not configured; building Windows installers without updater signing artifacts."
-            $overridePath = Join-Path $env:RUNNER_TEMP "tauri.unsigned.conf.json"
-            '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"pubkey":""}}}' | Out-File -FilePath $overridePath -Encoding utf8
-            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            "override_config=$overridePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            $version = "1.1.0"
           }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Build and release Windows installer (with updater manifest)
-        if: steps.updater.outputs.signed == 'true'
-        uses: tauri-apps/tauri-action@v0
+      - name: Publish Native Windows WPF App (win-x64 self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish windows-native/CaptnzBoard/CaptnzBoard.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: Build Inno Setup Installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "windows-native\installer.iss"
+
+      - name: Upload Installer to GitHub Release
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Captnz Board ${{ github.ref_name }}'
-          releaseBody: 'Windows installer and auto-updater manifest (`latest.json`) for Captnz Board ${{ github.ref_name }}.'
-          releaseDraft: false
+          tag_name: ${{ github.ref_name }}
+          name: Captnz Board ${{ github.ref_name }}
+          body: |
+            Native Windows (.NET 8 WPF + Hardware-Accelerated Windows Ink) installer for Captnz Board ${{ github.ref_name }}.
+            - Zero-latency Windows Ink & DirectX vector rendering
+            - 100% Offline Smart Ink (Windows InkAnalyzer), Vector PDF Export & Hybrid QR Share
+            - In-app GitHub auto-updater
+          files: |
+            windows-native/dist/Captnz.Board_${{ steps.ver.outputs.version }}_x64-setup.exe
+          draft: false
           prerelease: false
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          projectPath: .
-
-      - name: Build and release Windows installer (unsigned updater fallback)
-        if: steps.updater.outputs.signed != 'true'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Captnz Board ${{ github.ref_name }}'
-          releaseBody: 'Windows installer for Captnz Board ${{ github.ref_name }}.'
-          releaseDraft: false
-          prerelease: false
-          uploadUpdaterJson: false
-          args: --config "${{ steps.updater.outputs.override_config }}"
-          projectPath: .

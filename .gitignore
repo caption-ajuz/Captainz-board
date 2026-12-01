@@ -6,6 +6,9 @@ dist/
 dist-ssr/
 src-tauri/target/
 src-tauri/gen/
+windows-native/CaptnzBoard/bin/
+windows-native/CaptnzBoard/obj/
+windows-native/dist/
 
 # Logs
 logs

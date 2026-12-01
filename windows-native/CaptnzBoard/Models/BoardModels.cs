@@ -1,0 +1,262 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Ink;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace CaptnzBoard.Models;
+
+public enum ToolType
+{
+    Pen,
+    Highlighter,
+    EraserStroke,
+    EraserPoint,
+    Select,
+    ShapeLine,
+    ShapeArrow,
+    ShapeRect,
+    ShapeCircle,
+    ShapeTriangle,
+    Text
+}
+
+public enum BoardBackground
+{
+    SolidBlack,
+    PureWhite,
+    RuledLines,
+    GridGraph,
+    DottedGrid
+}
+
+public static class BoardBackgroundExtensions
+{
+    public static string GetLabel(this BoardBackground bg) => bg switch
+    {
+        BoardBackground.SolidBlack => "Solid Black",
+        BoardBackground.PureWhite => "Pure White",
+        BoardBackground.RuledLines => "Ruled Lines",
+        BoardBackground.GridGraph => "Grid / Graph",
+        BoardBackground.DottedGrid => "Dotted Grid",
+        _ => "Solid Black"
+    };
+
+    public static bool IsDark(this BoardBackground bg) => bg == BoardBackground.SolidBlack;
+}
+
+public sealed class BoardShapeData
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString();
+    public ToolType ShapeType { get; set; }
+    public Point Start { get; set; }
+    public Point End { get; set; }
+    public Color Color { get; set; }
+    public double StrokeWidth { get; set; }
+}
+
+public sealed class BoardTextData
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString();
+    public string Text { get; set; } = string.Empty;
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double Width { get; set; } = 360;
+    public double Height { get; set; } = 90;
+    public double FontSize { get; set; } = 28;
+    public Color Color { get; set; } = Colors.White;
+    public double RotationDeg { get; set; }
+}
+
+public sealed class BoardImageData
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString();
+    public byte[] PngBytes { get; init; } = [];
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double Width { get; set; }
+    public double Height { get; set; }
+    public double RotationDeg { get; set; }
+
+    public BitmapImage ToBitmapImage()
+    {
+        var bmp = new BitmapImage();
+        using var ms = new MemoryStream(PngBytes);
+        bmp.BeginInit();
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        bmp.StreamSource = ms;
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
+    }
+}
+
+public interface IBoardCommand
+{
+    void Undo(BoardPage page);
+    void Redo(BoardPage page);
+}
+
+public sealed class StrokeAddedCommand(Stroke stroke) : IBoardCommand
+{
+    public void Undo(BoardPage page) => page.Strokes.Remove(stroke);
+    public void Redo(BoardPage page)
+    {
+        if (!page.Strokes.Contains(stroke))
+            page.Strokes.Add(stroke);
+    }
+}
+
+public sealed class StrokesReplacedCommand(
+    IReadOnlyList<Stroke> removed,
+    IReadOnlyList<Stroke> added) : IBoardCommand
+{
+    public void Undo(BoardPage page)
+    {
+        foreach (var s in added) page.Strokes.Remove(s);
+        foreach (var s in removed)
+        {
+            if (!page.Strokes.Contains(s))
+                page.Strokes.Add(s);
+        }
+    }
+
+    public void Redo(BoardPage page)
+    {
+        foreach (var s in removed) page.Strokes.Remove(s);
+        foreach (var s in added)
+        {
+            if (!page.Strokes.Contains(s))
+                page.Strokes.Add(s);
+        }
+    }
+}
+
+public sealed class ShapeAddedCommand(BoardShapeData shape) : IBoardCommand
+{
+    public void Undo(BoardPage page) => page.Shapes.Remove(shape);
+    public void Redo(BoardPage page)
+    {
+        if (!page.Shapes.Contains(shape))
+            page.Shapes.Add(shape);
+    }
+}
+
+public sealed class TextAddedCommand(BoardTextData text) : IBoardCommand
+{
+    public void Undo(BoardPage page) => page.Texts.Remove(text);
+    public void Redo(BoardPage page)
+    {
+        if (!page.Texts.Contains(text))
+            page.Texts.Add(text);
+    }
+}
+
+public sealed class TextRemovedCommand(BoardTextData text) : IBoardCommand
+{
+    public void Undo(BoardPage page)
+    {
+        if (!page.Texts.Contains(text))
+            page.Texts.Add(text);
+    }
+
+    public void Redo(BoardPage page) => page.Texts.Remove(text);
+}
+
+public sealed class ImageAddedCommand(BoardImageData image) : IBoardCommand
+{
+    public void Undo(BoardPage page) => page.Images.Remove(image);
+    public void Redo(BoardPage page)
+    {
+        if (!page.Images.Contains(image))
+            page.Images.Add(image);
+    }
+}
+
+public sealed class SmartInkConvertCommand(
+    IReadOnlyList<Stroke> removedStrokes,
+    BoardTextData addedText) : IBoardCommand
+{
+    public void Undo(BoardPage page)
+    {
+        page.Texts.Remove(addedText);
+        foreach (var s in removedStrokes)
+        {
+            if (!page.Strokes.Contains(s))
+                page.Strokes.Add(s);
+        }
+    }
+
+    public void Redo(BoardPage page)
+    {
+        foreach (var s in removedStrokes) page.Strokes.Remove(s);
+        if (!page.Texts.Contains(addedText))
+            page.Texts.Add(addedText);
+    }
+}
+
+public sealed class ClearBoardCommand(
+    IReadOnlyList<Stroke> strokes,
+    IReadOnlyList<BoardShapeData> shapes,
+    IReadOnlyList<BoardTextData> texts,
+    IReadOnlyList<BoardImageData> images,
+    byte[]? backgroundImageBytes) : IBoardCommand
+{
+    public void Undo(BoardPage page)
+    {
+        foreach (var s in strokes) page.Strokes.Add(s);
+        page.Shapes.AddRange(shapes);
+        page.Texts.AddRange(texts);
+        page.Images.AddRange(images);
+        page.BackgroundImageBytes = backgroundImageBytes;
+    }
+
+    public void Redo(BoardPage page)
+    {
+        page.Strokes.Clear();
+        page.Shapes.Clear();
+        page.Texts.Clear();
+        page.Images.Clear();
+        page.BackgroundImageBytes = null;
+    }
+}
+
+public sealed class BoardPage
+{
+    public const double CanvasWidth = 3840;
+    public const double CanvasHeight = 2160;
+
+    public BoardBackground Background { get; set; } = BoardBackground.SolidBlack;
+    public byte[]? BackgroundImageBytes { get; set; }
+    public StrokeCollection Strokes { get; } = [];
+    public List<BoardShapeData> Shapes { get; } = [];
+    public List<BoardTextData> Texts { get; } = [];
+    public List<BoardImageData> Images { get; } = [];
+
+    public Stack<IBoardCommand> UndoStack { get; } = new();
+    public Stack<IBoardCommand> RedoStack { get; } = new();
+
+    public void RecordCommand(IBoardCommand cmd)
+    {
+        UndoStack.Push(cmd);
+        RedoStack.Clear();
+    }
+
+    public bool Undo()
+    {
+        if (UndoStack.Count == 0) return false;
+        var cmd = UndoStack.Pop();
+        cmd.Undo(this);
+        RedoStack.Push(cmd);
+        return true;
+    }
+
+    public bool Redo()
+    {
+        if (RedoStack.Count == 0) return false;
+        var cmd = RedoStack.Pop();
+        cmd.Redo(this);
+        UndoStack.Push(cmd);
+        return true;
+    }
+}
