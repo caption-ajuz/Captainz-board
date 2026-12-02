@@ -257,6 +257,15 @@ public partial class MainWindow : Window
 
         if (stream == null)
         {
+            if (string.Equals(relPath, "index.html", StringComparison.OrdinalIgnoreCase))
+            {
+                byte[] fallbackBytes = System.Text.Encoding.UTF8.GetBytes(BuildOfflineFallbackHtml());
+                var fallbackStream = new MemoryStream(fallbackBytes);
+                e.Response = HudWebView.CoreWebView2.Environment.CreateWebResourceResponse(
+                    fallbackStream, 200, "OK", "Content-Type: text/html; charset=utf-8");
+                return;
+            }
+
             e.Response = HudWebView.CoreWebView2.Environment.CreateWebResourceResponse(
                 Stream.Null, 404, "Not Found", "Content-Type: text/plain");
             return;
@@ -286,17 +295,85 @@ public partial class MainWindow : Window
     private static string ResolveWwwRootDirectory()
     {
         string baseDir = AppContext.BaseDirectory;
-        string candidate1 = System.IO.Path.Combine(baseDir, "wwwroot");
-        if (Directory.Exists(candidate1)) return candidate1;
+        string[] candidates =
+        [
+            System.IO.Path.Combine(baseDir, "wwwroot"),
+            System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "dist")),
+            System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "..", "dist")),
+            System.IO.Path.Combine(Directory.GetCurrentDirectory(), "dist")
+        ];
 
-        string candidate2 = System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "..", "dist"));
-        if (Directory.Exists(candidate2)) return candidate2;
-
-        string candidate3 = System.IO.Path.Combine(Directory.GetCurrentDirectory(), "dist");
-        if (Directory.Exists(candidate3)) return candidate3;
+        foreach (string candidate in candidates)
+        {
+            if (Directory.Exists(candidate)) return candidate;
+        }
 
         return baseDir;
     }
+
+    private static string BuildOfflineFallbackHtml() => """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+          <title>Captnz Board HUD — Offline</title>
+          <style>
+            * { box-sizing: border-box; margin: 0; padding: 0; }
+            html, body {
+              width: 100%; height: 100%;
+              background: #0F1117;
+              color: #F8FAFC;
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              display: flex; align-items: center; justify-content: center;
+            }
+            .card {
+              background: #1E2128;
+              border: 1px solid rgba(255, 255, 255, 0.08);
+              border-radius: 16px;
+              padding: 28px 32px;
+              max-width: 420px;
+              text-align: center;
+              box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+            }
+            .badge {
+              display: inline-block;
+              font-size: 11px;
+              font-weight: 600;
+              letter-spacing: 0.06em;
+              text-transform: uppercase;
+              color: #38BDF8;
+              background: rgba(56, 189, 248, 0.12);
+              border: 1px solid rgba(56, 189, 248, 0.28);
+              border-radius: 999px;
+              padding: 4px 10px;
+              margin-bottom: 14px;
+            }
+            h1 { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+            p { font-size: 13px; color: #94A3B8; line-height: 1.5; margin-bottom: 20px; }
+            button {
+              background: #38BDF8;
+              color: #0F1117;
+              border: none;
+              border-radius: 10px;
+              padding: 10px 20px;
+              font-size: 13px;
+              font-weight: 600;
+              cursor: pointer;
+            }
+            button:hover { background: #7DD3FC; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="badge">Offline Status</div>
+            <h1>HUD Assets Unavailable</h1>
+            <p>The native whiteboard canvas remains ready offline. Click below to reload the HUD overlay.</p>
+            <button type="button" onclick="window.location.reload()">Reload HUD</button>
+          </div>
+        </body>
+        </html>
+        """;
 
     private void UpdateHudHitRegion(JsonElement rectsElement, double jsDpr)
     {

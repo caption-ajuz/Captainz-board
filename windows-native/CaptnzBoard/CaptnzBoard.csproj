@@ -29,15 +29,34 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\..\dist\**\*">
-      <LogicalName>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <Content Include="..\..\dist\**\*.*">
-      <Link>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
-    </Content>
+    <_WebAssetInputs Include="..\..\index.html;..\..\src\**\*;..\..\package.json" />
   </ItemGroup>
+
+  <Target Name="BuildWebAssets"
+          BeforeTargets="BeforeBuild;AssignTargetPaths"
+          Inputs="@(_WebAssetInputs)"
+          Outputs="..\..\dist\index.html">
+    <Exec Command="npm.cmd run build" WorkingDirectory="..\.." Condition="'$(OS)' == 'Windows_NT'" />
+    <Exec Command="npm run build" WorkingDirectory="..\.." Condition="'$(OS)' != 'Windows_NT'" />
+    <Error Condition="!Exists('..\..\dist\index.html')"
+           Text="Web asset build failed: ..\..\dist\index.html does not exist after npm run build." />
+  </Target>
+
+  <Target Name="IncludeWebAssets"
+          AfterTargets="BuildWebAssets"
+          BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <_DistFiles Include="..\..\dist\**\*.*" />
+      <EmbeddedResource Include="@(_DistFiles)">
+        <LogicalName>wwwroot\%(_DistFiles.RecursiveDir)%(_DistFiles.Filename)%(_DistFiles.Extension)</LogicalName>
+      </EmbeddedResource>
+      <Content Include="@(_DistFiles)">
+        <Link>wwwroot\%(_DistFiles.RecursiveDir)%(_DistFiles.Filename)%(_DistFiles.Extension)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </Content>
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.1" />

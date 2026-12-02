@@ -2,16 +2,20 @@ package com.captnz.board.canvas
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import com.captnz.board.model.*
+import java.io.File
 import kotlin.math.*
 
 class BoardCanvasView @JvmOverloads constructor(
@@ -24,6 +28,16 @@ class BoardCanvasView @JvmOverloads constructor(
     private var committedBitmap: Bitmap? = null
     private var committedCanvas: Canvas? = null
     private var bufferDirty = true
+
+    // Bounded LRU cache for rendered PDF page backgrounds (prevents OOM on large PDFs)
+    private val pdfBitmapCache = object : LruCache<String, Bitmap>(6) {
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (evicted && !oldValue.isRecycled) {
+                oldValue.recycle()
+            }
+        }
+    }
+    private val pdfBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     // Pages
     val pages = mutableListOf(BoardPage())
@@ -182,6 +196,7 @@ class BoardCanvasView @JvmOverloads constructor(
 
         // 1. Draw background directly on GPU canvas (fast, never erased by pixel eraser)
         drawBackground(canvas, currentPage.background, width.toFloat(), height.toFloat(), viewMatrix)
+        drawPdfPageBackground(canvas, currentPage, width.toFloat(), height.toFloat(), viewMatrix)
 
         // 2. Rebuild committed buffer only when dirty (page switch, undo, zoom, pan, resize)
         if (bufferDirty) {
@@ -828,6 +843,25 @@ class BoardCanvasView @JvmOverloads constructor(
         }
     }
 
+    fun switchToPage(index: Int) {
+        if (index in pages.indices && index != currentPageIndex) {
+            currentPageIndex = index
+            resetViewportAndSwitch()
+        }
+    }
+
+    fun deletePage(index: Int): Boolean {
+        if (pages.size <= 1 || index !in pages.indices) return false
+        pages.removeAt(index)
+        if (currentPageIndex >= pages.size) {
+            currentPageIndex = pages.lastIndex
+        } else if (index < currentPageIndex) {
+            currentPageIndex--
+        }
+        resetViewportAndSwitch()
+        return true
+    }
+
     fun resetZoom() {
         viewMatrix.reset()
         currentScale = 1f
@@ -845,6 +879,90 @@ class BoardCanvasView @JvmOverloads constructor(
         onStateChanged?.invoke()
     }
 
+    fun loadPdfPages(pdfFilePath: String, pageCount: Int) {
+        if (pageCount <= 0) return
+        val newPages = (0 until pageCount).map { idx ->
+            BoardPage(
+                background = BoardBackground.PURE_WHITE,
+                pdfFilePath = pdfFilePath,
+                pdfPageIndex = idx
+            )
+        }
+        val currentIsEmpty = pages.size == 1 &&
+            currentPage.items.isEmpty() &&
+            currentPage.pdfFilePath == null
+
+        if (currentIsEmpty) {
+            pages.clear()
+            pages.addAll(newPages)
+            currentPageIndex = 0
+        } else {
+            val insertAt = currentPageIndex + 1
+            pages.addAll(insertAt, newPages)
+            currentPageIndex = insertAt
+        }
+
+        if (currentColor == Color.WHITE) {
+            currentColor = Color.parseColor("#0F172A")
+        }
+        resetZoom()
+        resetViewportAndSwitch()
+    }
+
+    private fun getOrRenderPdfPageBitmap(page: BoardPage): Bitmap? {
+        val path = page.pdfFilePath ?: return null
+        val pageIdx = page.pdfPageIndex
+        if (pageIdx < 0) return null
+        val key = "$path#$pageIdx"
+        pdfBitmapCache.get(key)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+        val file = File(path)
+        if (!file.exists()) return null
+        return try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (pageIdx >= renderer.pageCount) return null
+                    renderer.openPage(pageIdx).use { pdfPage ->
+                        val maxEdge = 2048f
+                        val scale = min(maxEdge / max(1, pdfPage.width), maxEdge / max(1, pdfPage.height))
+                            .coerceIn(1f, 3f)
+                        val w = (pdfPage.width * scale).roundToInt().coerceIn(1, 2048)
+                        val h = (pdfPage.height * scale).roundToInt().coerceIn(1, 2048)
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        pdfPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        pdfBitmapCache.put(key, bmp)
+                        bmp
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun drawPdfPageBackground(
+        canvas: Canvas,
+        page: BoardPage,
+        viewWidth: Float,
+        viewHeight: Float,
+        matrix: Matrix
+    ) {
+        val bmp = getOrRenderPdfPageBitmap(page) ?: return
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        val fitScale = min((viewWidth * 0.96f) / bmp.width, (viewHeight * 0.96f) / bmp.height)
+        val drawW = bmp.width * fitScale
+        val drawH = bmp.height * fitScale
+        val dx = (viewWidth - drawW) * 0.5f
+        val dy = (viewHeight - drawH) * 0.5f
+        val destRect = RectF(dx, dy, dx + drawW, dy + drawH)
+        canvas.save()
+        canvas.concat(matrix)
+        canvas.drawBitmap(bmp, null, destRect, pdfBitmapPaint)
+        canvas.restore()
+    }
+
     fun renderPageToBitmap(pageIndex: Int, outWidth: Int, outHeight: Int): Bitmap {
         val page = pages[pageIndex]
         val bmp = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
@@ -855,6 +973,7 @@ class BoardCanvasView @JvmOverloads constructor(
         val m = Matrix().apply { postScale(scale, scale) }
 
         drawBackground(c, page.background, outWidth.toFloat(), outHeight.toFloat(), m)
+        drawPdfPageBackground(c, page, outWidth.toFloat(), outHeight.toFloat(), Matrix())
         c.save()
         c.concat(m)
         for (item in page.items) {

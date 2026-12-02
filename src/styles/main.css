@@ -242,8 +242,8 @@ input:focus-visible,
 /* ==================== Floating Chrome ==================== */
 .hamburger-btn {
   position: fixed;
-  top: 16px;
-  left: 16px;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
   z-index: 40;
   pointer-events: auto;
   width: 52px;
@@ -261,7 +261,7 @@ input:focus-visible,
 
 [dir="rtl"] .hamburger-btn {
   left: auto;
-  right: 16px;
+  right: calc(16px + env(safe-area-inset-right, 0px));
 }
 
 .hamburger-btn svg,
@@ -732,13 +732,13 @@ input:focus-visible,
 }
 
 .nav-prev-dock {
-  left: 20px;
-  bottom: 20px;
+  left: calc(20px + env(safe-area-inset-left, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 .nav-next-dock {
-  right: 20px;
-  bottom: 20px;
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 [dir="rtl"] .nav-arrow-icon {
@@ -809,7 +809,7 @@ input:focus-visible,
 
 /* ==================== Draggable Floating Circle Toolbox (Orb) ==================== */
 .toolbox-orb-dock {
-  right: 20px;
+  right: calc(20px + env(safe-area-inset-right, 0px));
   top: 50%;
   transform: translateY(-50%);
 }
@@ -905,8 +905,8 @@ input:focus-visible,
   transform: translateY(calc(-50% + var(--panel-shift-y, 0px)));
   transform-origin: right center;
   width: 300px;
-  max-width: calc(100vw - 104px);
-  max-height: calc(100vh - 28px);
+  max-width: calc(100vw - 104px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -2717,14 +2717,77 @@ input:focus-visible,
 }
 
 @media (max-width: 640px) {
+  .hamburger-btn {
+    width: 44px;
+    height: 44px;
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    left: calc(12px + env(safe-area-inset-left, 0px));
+  }
+  [dir="rtl"] .hamburger-btn {
+    left: auto;
+    right: calc(12px + env(safe-area-inset-right, 0px));
+  }
+  .nav-prev-dock {
+    left: calc(12px + env(safe-area-inset-left, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .nav-next-dock {
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .glass-nav-btn {
+    width: 42px;
+    height: 42px;
+  }
+  .glass-nav-cluster {
+    gap: 4px;
+    padding: 4px;
+  }
+  .glass-nav-cluster .glass-nav-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .page-indicator {
+    font-size: 12.5px;
+    padding-inline: 8px 4px;
+  }
+  .toolbox-orb-dock {
+    right: calc(12px + env(safe-area-inset-right, 0px));
+  }
+  .orb-button {
+    width: 56px;
+    height: 56px;
+  }
   .orb-panel {
-    width: 300px;
+    right: 68px;
+    width: min(300px, calc(100vw - 88px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    padding: 12px;
+  }
+  .orb-panel.open-right {
+    left: 68px;
+    right: auto;
   }
   .glass-pill,
   .floating-pill {
-    top: 76px;
-    max-width: calc(100vw - 32px);
+    top: calc(68px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
     border-radius: var(--radius-lg);
+  }
+}
+
+@media (max-height: 520px) {
+  .hamburger-btn {
+    width: 42px;
+    height: 42px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+  }
+  .nav-prev-dock,
+  .nav-next-dock {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .orb-panel {
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding: 12px;
   }
 }
 

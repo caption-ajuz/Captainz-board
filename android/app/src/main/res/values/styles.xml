@@ -2,8 +2,10 @@
 <resources>
     <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">#38BDF8</item>
-        <item name="colorPrimaryDark">#090D16</item>
+        <item name="colorPrimaryDark">#0F1117</item>
         <item name="colorAccent">#38BDF8</item>
+        <item name="android:windowBackground">#0F1117</item>
+        <item name="android:alertDialogTheme">@style/CaptnzDarkDialog</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="Theme.MaterialComponents.DayNight.NoActionBar">
@@ -11,6 +13,16 @@
         <item name="windowNoTitle">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">#090D16</item>
+        <item name="android:windowBackground">#0F1117</item>
+        <item name="android:alertDialogTheme">@style/CaptnzDarkDialog</item>
+    </style>
+
+    <style name="CaptnzDarkDialog" parent="ThemeOverlay.MaterialComponents.Dark">
+        <item name="android:background">#0F1117</item>
+        <item name="android:windowBackground">@drawable/bg_card_dark</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+        <item name="colorAccent">#38BDF8</item>
+        <item name="colorPrimary">#38BDF8</item>
     </style>
 </resources>

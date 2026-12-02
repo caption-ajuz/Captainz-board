@@ -125,7 +125,9 @@ sealed class BoardAction {
 
 class BoardPage(
     val id: String = UUID.randomUUID().toString(),
-    var background: BoardBackground = BoardBackground.SOLID_BLACK
+    var background: BoardBackground = BoardBackground.SOLID_BLACK,
+    var pdfFilePath: String? = null,
+    var pdfPageIndex: Int = -1
 ) {
     val items: MutableList<BoardItem> = mutableListOf()
     val undoStack: ArrayDeque<BoardAction> = ArrayDeque()

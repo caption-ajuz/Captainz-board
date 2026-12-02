@@ -909,12 +909,31 @@ drawer = new SlideDrawer({
     try {
       const res = await pickAndImportImage();
       if (!res) return;
-      pageManager.captureCurrentThumbnail(inkCanvas, highlighterCanvas, inkEngine.isDarkBackground);
-      pageManager.addImagePage(res.dataUrl);
+      const dims = await new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = Math.min(640, Math.round((window.innerWidth || 1280) * 0.55));
+          const scale = Math.min(maxDim / Math.max(1, img.naturalWidth), maxDim / Math.max(1, img.naturalHeight), 1);
+          resolve({
+            w: Math.max(80, Math.round(img.naturalWidth * scale)),
+            h: Math.max(80, Math.round(img.naturalHeight * scale)),
+          });
+        };
+        img.onerror = () => resolve({ w: 420, h: 320 });
+        img.src = res.dataUrl;
+      });
+      insertCenteredStamp({
+        id: `img_${Date.now()}`,
+        kind: 'image',
+        dataUrl: res.dataUrl,
+        w: dims.w,
+        h: dims.h,
+        rot: 0,
+        label: res.name || 'Imported Image',
+      });
       await recordRecentFile({ name: res.name, kind: 'image', path: res.path, dataUrl: res.dataUrl });
       drawer.renderRecentFiles();
       showToast(t('toastImageAdded'));
-      recoveryStore.scheduleSave(pageManager);
     } catch (err) {
       showToast(err?.message || 'Could not import image', 3500);
     }

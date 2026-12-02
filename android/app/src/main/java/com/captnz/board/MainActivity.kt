@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -55,7 +56,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val pickPdfLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { loadPdfFirstPageFromUri(it) }
+        uri?.let { loadPdfFromUri(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         enableImmersiveFullscreen()
+        applySafeAreaInsets()
         setupColorPalette()
         setupToolbar()
         setupTopBars()
@@ -92,6 +94,36 @@ class MainActivity : AppCompatActivity() {
         val controller = WindowInsetsControllerCompat(window, binding.root)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun applySafeAreaInsets() {
+        val baseMarginPx = (14 * resources.displayMetrics.density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            (binding.topLeftBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = baseMarginPx + insets.top
+                lp.marginStart = baseMarginPx + insets.left
+                binding.topLeftBar.layoutParams = lp
+            }
+            (binding.topRightBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = baseMarginPx + insets.top
+                lp.marginEnd = baseMarginPx + insets.right
+                binding.topRightBar.layoutParams = lp
+            }
+            (binding.updateBanner.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = baseMarginPx + insets.top
+                binding.updateBanner.layoutParams = lp
+            }
+            (binding.bottomToolbarContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.bottomMargin = baseMarginPx + insets.bottom
+                lp.marginStart = baseMarginPx + insets.left
+                lp.marginEnd = baseMarginPx + insets.right
+                binding.bottomToolbarContainer.layoutParams = lp
+            }
+            windowInsets
+        }
     }
 
     private fun setupColorPalette() {
@@ -169,23 +201,40 @@ class MainActivity : AppCompatActivity() {
         binding.btnRedo.setOnClickListener { binding.boardCanvas.redo() }
     }
 
+    private fun updateSmartInkLabel(enabled: Boolean) {
+        val compact = resources.configuration.screenWidthDp < 540
+        binding.btnSmartInk.text = if (compact) {
+            if (enabled) "Ink: ON" else "Ink: OFF"
+        } else {
+            if (enabled) "Smart Ink: ON" else "Smart Ink: OFF"
+        }
+        binding.btnSmartInk.setTextColor(
+            Color.parseColor(if (enabled) "#38BDF8" else "#94A3B8")
+        )
+    }
+
     private fun setupTopBars() {
+        val compact = resources.configuration.screenWidthDp < 540
+        if (compact) {
+            binding.btnAddPage.text = "+"
+            binding.btnAddPage.setPadding(16, 0, 16, 0)
+            binding.tvPageCounter.setPadding(6, 0, 6, 0)
+        }
+        updateSmartInkLabel(binding.boardCanvas.smartInkEnabled)
+
         binding.btnMenu.setOnClickListener { showMainMenuDialog() }
 
         binding.btnSmartInk.setOnClickListener {
             val canvas = binding.boardCanvas
             canvas.smartInkEnabled = !canvas.smartInkEnabled
+            updateSmartInkLabel(canvas.smartInkEnabled)
             if (canvas.smartInkEnabled) {
-                binding.btnSmartInk.text = "Smart Ink: ON"
-                binding.btnSmartInk.setTextColor(Color.parseColor("#38BDF8"))
                 smartInkRecognizer.ensureModelDownloaded { ready ->
                     if (!ready) {
                         Toast.makeText(this, "Downloading offline Smart Ink model...", Toast.LENGTH_SHORT).show()
                     }
                 }
             } else {
-                binding.btnSmartInk.text = "Smart Ink: OFF"
-                binding.btnSmartInk.setTextColor(Color.parseColor("#94A3B8"))
                 binding.btnConvertToText.visibility = View.GONE
                 canvas.clearSmartInkBuffer()
             }
@@ -197,6 +246,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnPrevPage.setOnClickListener { binding.boardCanvas.prevPage() }
+        binding.tvPageCounter.setOnClickListener { showPagesAndFilesDialog() }
         binding.btnNextPage.setOnClickListener { binding.boardCanvas.nextPage() }
         binding.btnAddPage.setOnClickListener { binding.boardCanvas.addPage() }
 
@@ -303,43 +353,277 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun showMainMenuDialog() {
-        val options = arrayOf(
-            "Export & Share PDF / QR",
-            "Board Background",
-            "Import Image",
-            "Import PDF Page",
-            "Text / Formula QR Code",
-            "Clear Current Page"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Captnz Board")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showExportShareModal()
-                    1 -> showBackgroundPickerDialog()
-                    2 -> pickImageLauncher.launch("image/*")
-                    3 -> pickPdfLauncher.launch("application/pdf")
-                    4 -> showTextFormulaQrDialog()
-                    5 -> confirmClearBoard()
+    private data class DarkMenuCard(
+        val title: String,
+        val subtitle: String,
+        val onClick: () -> Unit
+    )
+
+    private fun Int.dp(): Int = (this * resources.displayMetrics.density).toInt()
+
+    private fun showDarkCardMenuDialog(title: String, items: List<DarkMenuCard>) {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0F1117"))
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16.dp(), 12.dp(), 16.dp(), 18.dp())
+        }
+        scroll.addView(container)
+
+        lateinit var dialog: AlertDialog
+        for (item in items) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_card_dark)
+                setPadding(16.dp(), 14.dp(), 16.dp(), 14.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = 10.dp()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog.dismiss()
+                    item.onClick()
                 }
             }
-            .show()
+            val tvTitle = TextView(this).apply {
+                text = item.title
+                setTextColor(Color.parseColor("#F8FAFC"))
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val tvSub = TextView(this).apply {
+                text = item.subtitle
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12f
+                setPadding(0, 3.dp(), 0, 0)
+            }
+            card.addView(tvTitle)
+            card.addView(tvSub)
+            container.addView(card)
+        }
+
+        dialog = AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
+            .setTitle(title)
+            .setView(scroll)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun showPagesAndFilesDialog() {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0F1117"))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16.dp(), 10.dp(), 16.dp(), 18.dp())
+        }
+        scroll.addView(root)
+
+        lateinit var dialog: AlertDialog
+
+        val pagesHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10.dp() }
+        }
+        val tvPagesHeader = TextView(this).apply {
+            text = "PAGES (${binding.boardCanvas.pages.size})"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnNewPage = Button(this).apply {
+            text = "+ New Page"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.parseColor("#0F1117"))
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.bg_chip_accent)
+            setPadding(14.dp(), 0, 14.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 34.dp())
+            setOnClickListener {
+                binding.boardCanvas.addPage()
+                dialog.dismiss()
+                showPagesAndFilesDialog()
+            }
+        }
+        pagesHeaderRow.addView(tvPagesHeader)
+        pagesHeaderRow.addView(btnNewPage)
+        root.addView(pagesHeaderRow)
+
+        val pages = binding.boardCanvas.pages
+        val activeIdx = binding.boardCanvas.currentPageIndex
+        for (i in pages.indices) {
+            val page = pages[i]
+            val isActive = i == activeIdx
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (isActive) R.drawable.bg_card_dark_active else R.drawable.bg_card_dark)
+                setPadding(16.dp(), 12.dp(), 12.dp(), 12.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8.dp() }
+                setOnClickListener {
+                    binding.boardCanvas.switchToPage(i)
+                    dialog.dismiss()
+                }
+            }
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvPageTitle = TextView(this).apply {
+                text = if (isActive) "Page ${i + 1}  •  Active" else "Page ${i + 1}"
+                setTextColor(if (isActive) Color.parseColor("#38BDF8") else Color.parseColor("#F8FAFC"))
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val tvPageMeta = TextView(this).apply {
+                text = "${page.items.size} items  •  ${page.background.label}"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12f
+                setPadding(0, 2.dp(), 0, 0)
+            }
+            infoCol.addView(tvPageTitle)
+            infoCol.addView(tvPageMeta)
+            card.addView(infoCol)
+
+            if (pages.size > 1) {
+                val btnDel = Button(this).apply {
+                    text = "Delete"
+                    isAllCaps = false
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#F87171"))
+                    setBackgroundColor(Color.TRANSPARENT)
+                    minWidth = 0
+                    setPadding(10.dp(), 4.dp(), 10.dp(), 4.dp())
+                    setOnClickListener {
+                        if (binding.boardCanvas.deletePage(i)) {
+                            dialog.dismiss()
+                            showPagesAndFilesDialog()
+                        }
+                    }
+                }
+                card.addView(btnDel)
+            }
+            root.addView(card)
+        }
+
+        val tvFilesHeader = TextView(this).apply {
+            text = "FILES & DOCUMENTS"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, 10.dp(), 0, 8.dp())
+        }
+        root.addView(tvFilesHeader)
+
+        val fileActions = listOf(
+            DarkMenuCard("Import PDF Page", "Render a PDF page onto the current board") {
+                pickPdfLauncher.launch("application/pdf")
+            },
+            DarkMenuCard("Import Image", "Insert PNG or JPG photo from device storage") {
+                pickImageLauncher.launch("image/*")
+            },
+            DarkMenuCard("Export & Share PDF / QR", "Save multi-page PDF or share via QR / Android") {
+                showExportShareModal()
+            }
+        )
+        for (action in fileActions) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_card_dark)
+                setPadding(16.dp(), 12.dp(), 16.dp(), 12.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8.dp() }
+                setOnClickListener {
+                    dialog.dismiss()
+                    action.onClick()
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = action.title
+                setTextColor(Color.parseColor("#F8FAFC"))
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            })
+            card.addView(TextView(this).apply {
+                text = action.subtitle
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12f
+                setPadding(0, 2.dp(), 0, 0)
+            })
+            root.addView(card)
+        }
+
+        dialog = AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
+            .setTitle("Pages & Files")
+            .setView(scroll)
+            .setNegativeButton("Done", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun showMainMenuDialog() {
+        showDarkCardMenuDialog(
+            "Captnz Board",
+            listOf(
+                DarkMenuCard("Pages & Files", "Switch, add, or delete pages and import files") {
+                    showPagesAndFilesDialog()
+                },
+                DarkMenuCard("Export & Share PDF / QR", "Save PDF, generate Smart QR, or share") {
+                    showExportShareModal()
+                },
+                DarkMenuCard("Board Background", "Choose dark, grid, lined, or light canvas") {
+                    showBackgroundPickerDialog()
+                },
+                DarkMenuCard("Import Image", "Place an image onto the current page") {
+                    pickImageLauncher.launch("image/*")
+                },
+                DarkMenuCard("Import PDF Page", "Render the first page of a PDF document") {
+                    pickPdfLauncher.launch("application/pdf")
+                },
+                DarkMenuCard("Text / Formula QR Code", "Create an offline QR code for students") {
+                    showTextFormulaQrDialog()
+                },
+                DarkMenuCard("Clear Current Page", "Erase all items on this page (undoable)") {
+                    confirmClearBoard()
+                }
+            )
+        )
     }
 
     private fun showBackgroundPickerDialog() {
         val bgs = BoardBackground.entries.toTypedArray()
-        val labels = bgs.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Board Background")
-            .setItems(labels) { _, which ->
-                binding.boardCanvas.setBackground(bgs[which])
-            }
-            .show()
+        val cards = bgs.map { bg ->
+            val currentTag = if (binding.boardCanvas.currentPage.background == bg) "  •  Active" else ""
+            DarkMenuCard(
+                title = "${bg.label}$currentTag",
+                subtitle = if (bg.isDark) "Dark theme surface" else "Light theme surface",
+                onClick = { binding.boardCanvas.setBackground(bg) }
+            )
+        }
+        showDarkCardMenuDialog("Board Background", cards)
     }
 
     private fun confirmClearBoard() {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle("Clear Board?")
             .setMessage("Clear all strokes, shapes, and items on this page? You can still Undo.")
             .setPositiveButton("Clear") { _, _ -> binding.boardCanvas.clearBoard() }
@@ -369,7 +653,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(input)
         layout.addView(stickyCheck)
 
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle(if (existing != null) "Edit Text" else "Add Text / Sticky Note")
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
@@ -427,7 +711,7 @@ class MainActivity : AppCompatActivity() {
         makeSlider("Green", g) { g = it }
         makeSlider("Blue", b) { b = it }
 
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle("Custom Color")
             .setView(layout)
             .setPositiveButton("Apply") { _, _ ->
@@ -438,23 +722,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showExportShareModal() {
-        val options = arrayOf(
-            "Save PDF to Downloads",
-            "Smart QR Share (Students Scan)",
-            "Share PDF via Android Sheet (Nearby / WhatsApp)",
-            "Text / Formula QR Code"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Export & Share (${binding.boardCanvas.pages.size} Pages)")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> exportAndSavePdf()
-                    1 -> exportAndSmartQrShare()
-                    2 -> exportAndNativeShare()
-                    3 -> showTextFormulaQrDialog()
+        showDarkCardMenuDialog(
+            "Export & Share (${binding.boardCanvas.pages.size} Pages)",
+            listOf(
+                DarkMenuCard("Save PDF to Downloads", "Export all pages as a single PDF file") {
+                    exportAndSavePdf()
+                },
+                DarkMenuCard("Smart QR Share (Students Scan)", "Upload PDF and show scannable QR code") {
+                    exportAndSmartQrShare()
+                },
+                DarkMenuCard("Share PDF via Android Sheet", "Send via Nearby Share, WhatsApp, or Drive") {
+                    exportAndNativeShare()
+                },
+                DarkMenuCard("Text / Formula QR Code", "Generate an offline QR code for text or links") {
+                    showTextFormulaQrDialog()
                 }
-            }
-            .show()
+            )
+        )
     }
 
     private fun exportAndSavePdf() {
@@ -488,7 +772,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportAndSmartQrShare() {
-        val progressDialog = AlertDialog.Builder(this)
+        val progressDialog = AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle("Smart QR Share")
             .setMessage("Generating multi-page PDF & uploading for QR code...")
             .setCancelable(false)
@@ -538,7 +822,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(iv)
         layout.addView(tv)
 
-        val builder = AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle(title)
             .setView(layout)
             .setPositiveButton("Done", null)
@@ -552,7 +836,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showOfflineFallbackDialog(pdfFile: File) {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle("Offline / Upload Unavailable")
             .setMessage("Could not upload PDF for a cloud QR link. You can share the PDF directly via Bluetooth / Nearby Share / WhatsApp or generate an offline Text/Formula QR.")
             .setPositiveButton("Share PDF") { _, _ ->
@@ -570,7 +854,7 @@ class MainActivity : AppCompatActivity() {
             hint = "Enter text, link, or formula for students to scan..."
             setPadding(36, 24, 36, 24)
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.CaptnzDarkDialog)
             .setTitle("Text / Formula QR")
             .setView(input)
             .setPositiveButton("Generate QR") { _, _ ->
@@ -586,12 +870,14 @@ class MainActivity : AppCompatActivity() {
     private fun loadImageFromUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                contentResolver.openInputStream(uri)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
+                val bmp = contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+                withContext(Dispatchers.Main) {
                     if (bmp != null) {
-                        withContext(Dispatchers.Main) {
-                            binding.boardCanvas.addImageBitmap(bmp)
-                        }
+                        binding.boardCanvas.addImageBitmap(bmp)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Unsupported or empty image file", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
@@ -602,28 +888,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadPdfFirstPageFromUri(uri: Uri) {
+    private fun loadPdfFromUri(uri: Uri) {
+        Toast.makeText(this, "Opening PDF...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val pfd: ParcelFileDescriptor? = contentResolver.openFileDescriptor(uri, "r")
-                if (pfd != null) {
-                    PdfRenderer(pfd).use { renderer ->
-                        if (renderer.pageCount > 0) {
-                            renderer.openPage(0).use { page ->
-                                val bmp = Bitmap.createBitmap(
-                                    (page.width * 2).coerceAtMost(2400),
-                                    (page.height * 2).coerceAtMost(2400),
-                                    Bitmap.Config.ARGB_8888
-                                )
-                                bmp.eraseColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                withContext(Dispatchers.Main) {
-                                    binding.boardCanvas.addImageBitmap(bmp)
-                                }
-                            }
-                        }
+                val cachedFile = File(cacheDir, "imported_pdf_${System.currentTimeMillis()}.pdf")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    cachedFile.outputStream().use { output ->
+                        input.copyTo(output)
                     }
-                    pfd.close()
+                } ?: throw IllegalStateException("Unable to read PDF stream")
+
+                val pageCount = ParcelFileDescriptor.open(cachedFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        renderer.pageCount
+                    }
+                }
+
+                if (pageCount <= 0) {
+                    cachedFile.delete()
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "PDF has no pages", Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    binding.boardCanvas.loadPdfPages(cachedFile.absolutePath, pageCount)
+                    Toast.makeText(this@MainActivity, "Opened $pageCount-page PDF", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -643,7 +935,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             val type = intent.type ?: contentResolver.getType(uri) ?: ""
             if (type.contains("pdf")) {
-                loadPdfFirstPageFromUri(uri)
+                loadPdfFromUri(uri)
             } else if (type.startsWith("image/")) {
                 loadImageFromUri(uri)
             }
