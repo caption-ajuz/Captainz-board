@@ -10,8 +10,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         def ghRunNumber = System.getenv("GITHUB_RUN_NUMBER")
-        versionCode (ghRunNumber != null && ghRunNumber.isInteger() ? 11 + ghRunNumber.toInteger() : 11)
-        versionName "1.1.5"
+        versionCode (ghRunNumber != null && ghRunNumber.isInteger() ? 12 + ghRunNumber.toInteger() : 12)
+        versionName "1.1.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

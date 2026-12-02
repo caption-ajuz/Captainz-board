@@ -100,7 +100,7 @@ let pageManager = null;
 let orb = null;
 let drawer = null;
 
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '1.1.6';
 let recoveryPromptHandled = false;
 
 // Offline Smart Ink local recognition hook + floating Convert-to-Text chip

@@ -6,7 +6,7 @@ namespace CaptnzBoard;
 
 public partial class App : Application
 {
-    public const string CurrentVersion = "1.1.5";
+    public const string CurrentVersion = "1.1.6";
 
     protected override void OnStartup(StartupEventArgs e)
     {
